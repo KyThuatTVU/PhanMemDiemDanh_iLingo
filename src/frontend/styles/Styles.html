@@ -1,23 +1,24 @@
 <style>
   :root {
-    --navy: #1e3a8a;
-    --primary: #2563eb;
-    --primary-hover: #1d4ed8;
-    --primary-soft: #eff6ff;
+    --navy: #004d29;
+    --primary: #00703c;
+    --primary-hover: #005930;
+    --primary-soft: #ecfdf5;
+    --accent: #f59e0b;
     --emerald: #059669;
     --emerald-soft: #ecfdf5;
     --danger: #dc2626;
     --danger-soft: #fef2f2;
     --danger-border: #fecaca;
-    --bg: #f1f5f9;
+    --bg: #f3faf6;
     --surface: #ffffff;
     --text: #0f172a;
     --text-secondary: #334155;
     --muted: #64748b;
-    --border: #e2e8f0;
+    --border: #d9eadf;
     --radius: 14px;
-    --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
-    --shadow-lg: 0 20px 45px -15px rgba(15, 23, 42, 0.14);
+    --shadow-sm: 0 1px 3px rgba(0, 77, 41, 0.08);
+    --shadow-lg: 0 24px 55px -16px rgba(0, 77, 41, 0.22);
   }
 
   * {
@@ -43,38 +44,54 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 60%, #e0e7ff 100%);
+    background-color: #eaf8ef;
+    background-image: var(--brand-bg-url);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
   }
 
   .boot-card {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
+    padding: 28px 36px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(8px);
+    box-shadow: var(--shadow-lg);
+    border: 1px solid rgba(0, 112, 60, 0.14);
   }
 
-  /* ===== Brand Logo ===== */
+  .boot-text {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--navy);
+  }
+
+  /* ===== Brand Logo (ảnh thật iLingGO) ===== */
   .brand-logo {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
-    background: linear-gradient(135deg, var(--primary) 0%, var(--navy) 100%);
-    color: #ffffff;
-    font-weight: 800;
-    font-size: 16px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    letter-spacing: -0.5px;
-    box-shadow: 0 6px 14px rgba(37, 99, 235, 0.25);
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background-color: var(--primary);
+    background-image: var(--brand-logo-url);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    display: inline-block;
+    box-shadow: 0 4px 12px rgba(0, 112, 60, 0.26);
+    border: 2px solid #ffffff;
     flex-shrink: 0;
   }
 
   .brand-logo.lg {
-    width: 56px;
-    height: 56px;
-    border-radius: 16px;
-    font-size: 22px;
+    width: 78px;
+    height: 78px;
+    border: 3px solid #ffffff;
+    box-shadow: 0 10px 24px rgba(0, 112, 60, 0.28);
   }
 
   /* ===== Auth / Login Screen ===== */
@@ -84,16 +101,23 @@
     align-items: center;
     justify-content: center;
     padding: 24px 16px;
-    background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 50%, #e0e7ff 100%);
+    background-color: #eaf8ef;
+    background-image: var(--brand-bg-url);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
   }
 
   .auth-card {
     width: 100%;
-    max-width: 430px;
-    background: var(--surface);
-    border: 1px solid rgba(226, 232, 240, 0.9);
-    border-radius: 20px;
-    padding: 36px 32px 28px;
+    max-width: 420px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(0, 112, 60, 0.15);
+    border-radius: 22px;
+    padding: 34px 32px 26px;
     box-shadow: var(--shadow-lg);
   }
 
@@ -183,7 +207,7 @@
 
   .form-input:focus {
     border-color: var(--primary);
-    box-shadow: 0 0 0 3.5px rgba(37, 99, 235, 0.14);
+    box-shadow: 0 0 0 3.5px rgba(0, 112, 60, 0.16);
   }
 
   .password-toggle {
@@ -323,7 +347,7 @@
   .spinner.dark {
     width: 24px;
     height: 24px;
-    border-color: rgba(37, 99, 235, 0.2);
+    border-color: rgba(0, 112, 60, 0.2);
     border-top-color: var(--primary);
   }
 
@@ -334,11 +358,20 @@
   }
 
   /* ===== Authenticated App Shell & Navbar ===== */
+  .app-shell {
+    min-height: 100vh;
+    background:
+      linear-gradient(rgba(243, 250, 246, 0.92), rgba(243, 250, 246, 0.95)),
+      var(--brand-bg-url) center / cover no-repeat fixed;
+  }
+
   .navbar {
     position: sticky;
     top: 0;
     z-index: 20;
-    background: var(--surface);
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(8px);
+    border-top: 3px solid var(--primary);
     border-bottom: 1px solid var(--border);
     box-shadow: var(--shadow-sm);
   }
@@ -466,7 +499,7 @@
     padding: 12px 14px;
     border-radius: 10px;
     background: var(--primary-soft);
-    color: #1e40af;
+    color: var(--navy);
     font-size: 13.5px;
   }
 
