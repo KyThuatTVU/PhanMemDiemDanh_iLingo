@@ -14,6 +14,7 @@
       isSubmitting: false,
       classes: [],
       students: [],
+      users: [],
       selectedClassId: '',
       attendanceRows: [],
       attendanceDirty: false,
@@ -169,6 +170,7 @@
       else if (pageName === 'attendance') this.initAttendancePage();
       else if (pageName === 'classes') this.loadClasses();
       else if (pageName === 'students') this.loadStudents();
+      else if (pageName === 'users') this.loadUsers();
     },
 
     /* ===== Xử lý Đăng nhập & CapsLock ===== */
@@ -242,6 +244,7 @@
       this.state.user = null;
       this.state.classes = [];
       this.state.students = [];
+      this.state.users = [];
       this.clearStoredToken();
       this.enterLoginView();
       this.toast('Đã đăng xuất an toàn.', 'info');
@@ -771,6 +774,283 @@
           </tr>`
         )
         .join('');
+    },
+
+    /* ===== TRANG QUẢN LÝ TÀI KHOẢN NGƯỜI DÙNG (ADMIN) ===== */
+    async loadUsers(showToast) {
+      if (!this.state.user || this.state.user.Role !== 'ADMIN') {
+        this.toast('Bạn không có quyền truy cập trang Quản lý tài khoản.', 'danger');
+        this.showPage('overview');
+        return;
+      }
+
+      try {
+        const res = await Api.call('apiGetUsers', this.state.token);
+        if (!res || !res.ok) {
+          this.toast((res && res.error) || 'Không tải được danh sách tài khoản.', 'danger');
+          return;
+        }
+        this.state.users = res.data || [];
+        this.renderUsersKpi();
+        this.renderUsersTable();
+        if (showToast) this.toast('Đã làm mới danh sách tài khoản.', 'info');
+      } catch (err) {
+        this.toast('Lỗi tải tài khoản: ' + err.message, 'danger');
+      }
+    },
+
+    renderUsersKpi() {
+      const list = this.state.users;
+      const total = list.length;
+      const admins = list.filter((u) => u.Role === 'ADMIN').length;
+      const teachers = list.filter((u) => u.Role === 'TEACHER').length;
+      const inactive = list.filter((u) => u.Status !== 'ACTIVE').length;
+
+      document.getElementById('kpi-users-total').textContent = total;
+      document.getElementById('kpi-users-admin').textContent = admins;
+      document.getElementById('kpi-users-teacher').textContent = teachers;
+      document.getElementById('kpi-users-inactive').textContent = inactive;
+    },
+
+    renderUsersTable() {
+      const tbody = document.getElementById('users-tbody');
+      if (!tbody) return;
+      const q = (document.getElementById('user-search').value || '').trim().toLowerCase();
+      const roleFilter = document.getElementById('user-role-filter').value || '';
+      const statusFilter = document.getElementById('user-status-filter').value || '';
+
+      const filtered = this.state.users.filter((u) => {
+        const matchRole = !roleFilter || u.Role === roleFilter;
+        const matchStatus = !statusFilter || u.Status === statusFilter;
+        const matchQ =
+          !q ||
+          String(u.FullName).toLowerCase().includes(q) ||
+          String(u.Username).toLowerCase().includes(q) ||
+          String(u.UserID).toLowerCase().includes(q);
+        return matchRole && matchStatus && matchQ;
+      });
+
+      document.getElementById('user-count-badge').textContent = `${filtered.length} tài khoản`;
+
+      if (!filtered.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="5"><div class="empty-state"><i class="bi bi-person-x"></i>Không tìm thấy tài khoản phù hợp.</div></td></tr>';
+        return;
+      }
+
+      const myId = this.state.user ? String(this.state.user.UserID) : '';
+
+      tbody.innerHTML = filtered
+        .map((u) => {
+          const isMe = String(u.UserID) === myId;
+          const isActive = u.Status === 'ACTIVE';
+          const isAdmin = u.Role === 'ADMIN';
+          return `
+            <tr>
+              <td>
+                <div class="hk-table__person">
+                  <span class="hk-avatar">${this.getInitials(u.FullName)}</span>
+                  <div>
+                    <div class="hk-table__name">
+                      ${this.escapeHtml(u.FullName)}
+                      ${isMe ? '<span class="badge-hk badge-hk--muted" style="margin-left:6px;">Bạn</span>' : ''}
+                    </div>
+                    <div class="hk-table__meta">@${this.escapeHtml(u.Username)} • ${this.escapeHtml(u.UserID)}</div>
+                  </div>
+                </div>
+              </td>
+              <td class="hk-col-mobile-hide"><code>${this.escapeHtml(u.Username)}</code></td>
+              <td>
+                <span class="badge-hk ${isAdmin ? 'badge-hk--brand' : 'badge-hk--info'}">
+                  ${isAdmin ? 'Quản trị viên' : 'Giáo viên'}
+                </span>
+              </td>
+              <td>
+                <span class="badge-hk ${isActive ? 'badge-hk--success' : 'badge-hk--danger'}">
+                  ${isActive ? 'Đang hoạt động' : 'Đang khóa'}
+                </span>
+              </td>
+              <td class="no-print" style="text-align: right; white-space: nowrap;">
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.openUserModal('${this.escapeHtml(u.UserID)}')">
+                  <i class="bi bi-pencil"></i> Sửa
+                </button>
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.openResetPasswordModal('${this.escapeHtml(u.UserID)}')">
+                  <i class="bi bi-key"></i> Đặt lại MK
+                </button>
+                <button
+                  type="button"
+                  class="${isActive ? 'btn-soft-danger' : 'btn-hk-outline'} btn-sm"
+                  ${isMe ? 'disabled title="Không thể tự khóa tài khoản đang đăng nhập"' : ''}
+                  onclick="App.toggleUserStatus('${this.escapeHtml(u.UserID)}')"
+                >
+                  <i class="bi ${isActive ? 'bi-lock' : 'bi-unlock'}"></i> ${isActive ? 'Khóa' : 'Mở khóa'}
+                </button>
+              </td>
+            </tr>`;
+        })
+        .join('');
+    },
+
+    openUserModal(userId) {
+      const form = document.getElementById('uf-form');
+      form.reset();
+      document.getElementById('uf-error').classList.add('hidden');
+
+      const titleEl = document.getElementById('uf-title');
+      const usernameInput = document.getElementById('uf-username');
+      const passWrap = document.getElementById('uf-password-wrap');
+      const passInput = document.getElementById('uf-password');
+      const submitBtn = document.getElementById('uf-submit-btn');
+
+      if (userId) {
+        const user = this.state.users.find((u) => String(u.UserID) === String(userId));
+        if (!user) return;
+        titleEl.textContent = 'Chỉnh sửa tài khoản';
+        submitBtn.textContent = 'Cập nhật';
+        document.getElementById('uf-userid').value = user.UserID;
+        document.getElementById('uf-fullname').value = user.FullName;
+        usernameInput.value = user.Username;
+        usernameInput.disabled = true;
+        document.getElementById('uf-role').value = user.Role;
+        document.getElementById('uf-status').value = user.Status;
+        passWrap.classList.add('hidden');
+        passInput.required = false;
+      } else {
+        titleEl.textContent = 'Thêm tài khoản mới';
+        submitBtn.textContent = 'Tạo tài khoản';
+        document.getElementById('uf-userid').value = '';
+        usernameInput.disabled = false;
+        passWrap.classList.remove('hidden');
+        passInput.required = true;
+      }
+
+      document.getElementById('modal-user-form').classList.remove('hidden');
+      setTimeout(() => document.getElementById('uf-fullname').focus(), 50);
+    },
+
+    closeUserModal() {
+      document.getElementById('modal-user-form').classList.add('hidden');
+    },
+
+    openResetPasswordModal(userId) {
+      const user = this.state.users.find((u) => String(u.UserID) === String(userId));
+      if (!user) return;
+      document.getElementById('rp-form').reset();
+      document.getElementById('rp-error').classList.add('hidden');
+      document.getElementById('rp-userid').value = user.UserID;
+      document.getElementById('rp-user-label').textContent = `${user.FullName} (@${user.Username})`;
+      document.getElementById('modal-reset-password').classList.remove('hidden');
+      setTimeout(() => document.getElementById('rp-password').focus(), 50);
+    },
+
+    closeResetPasswordModal() {
+      document.getElementById('modal-reset-password').classList.add('hidden');
+    },
+
+    handleUserBackdropClose(event) {
+      if (event.target.id === 'modal-user-form') this.closeUserModal();
+      if (event.target.id === 'modal-reset-password') this.closeResetPasswordModal();
+    },
+
+    async handleSaveUser(event) {
+      event.preventDefault();
+      const userId = document.getElementById('uf-userid').value.trim();
+      const fullName = document.getElementById('uf-fullname').value.trim();
+      const username = document.getElementById('uf-username').value.trim();
+      const password = document.getElementById('uf-password').value;
+      const role = document.getElementById('uf-role').value;
+      const status = document.getElementById('uf-status').value;
+
+      const errBox = document.getElementById('uf-error');
+      const errTxt = document.getElementById('uf-error-text');
+      const btn = document.getElementById('uf-submit-btn');
+
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      const prevText = btn.textContent;
+      btn.textContent = 'Đang lưu...';
+
+      try {
+        const res = userId
+          ? await Api.call('apiUpdateUser', this.state.token, {
+              UserID: userId,
+              FullName: fullName,
+              Role: role,
+              Status: status,
+            })
+          : await Api.call('apiCreateUser', this.state.token, {
+              FullName: fullName,
+              Username: username,
+              Password: password,
+              Role: role,
+              Status: status,
+            });
+
+        if (res && res.ok) {
+          this.closeUserModal();
+          this.toast(userId ? 'Đã cập nhật tài khoản!' : 'Đã tạo tài khoản mới thành công!', 'success');
+          await this.loadUsers(false);
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể lưu tài khoản.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = err.message || 'Lỗi kết nối máy chủ.';
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
+    },
+
+    async toggleUserStatus(userId) {
+      try {
+        const res = await Api.call('apiToggleUserStatus', this.state.token, userId);
+        if (res && res.ok) {
+          const isNowActive = res.data.Status === 'ACTIVE';
+          this.toast(isNowActive ? 'Đã mở khóa tài khoản!' : 'Đã tạm khóa tài khoản!', 'success');
+          await this.loadUsers(false);
+        } else {
+          this.toast((res && res.error) || 'Không thể đổi trạng thái tài khoản.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi cập nhật trạng thái: ' + err.message, 'danger');
+      }
+    },
+
+    async handleResetUserPassword(event) {
+      event.preventDefault();
+      const userId = document.getElementById('rp-userid').value;
+      const newPass = document.getElementById('rp-password').value;
+      const errBox = document.getElementById('rp-error');
+      const errTxt = document.getElementById('rp-error-text');
+      const btn = document.getElementById('rp-submit-btn');
+
+      errBox.classList.add('hidden');
+      if (newPass.length < 6) {
+        errTxt.textContent = 'Mật khẩu mới phải có ít nhất 6 ký tự.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Đang lưu...';
+      try {
+        const res = await Api.call('apiResetUserPassword', this.state.token, userId, newPass);
+        if (res && res.ok) {
+          this.closeResetPasswordModal();
+          this.toast('Đã đặt lại mật khẩu thành công!', 'success');
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể đặt lại mật khẩu.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = err.message || 'Lỗi kết nối máy chủ.';
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Đặt lại mật khẩu';
+      }
     },
 
     /* ===== SMART TOAST ===== */

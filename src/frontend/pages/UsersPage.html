@@ -1,0 +1,250 @@
+<section id="page-users" class="page">
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Quản lý tài khoản người dùng</h1>
+        <p class="page-header__sub">
+          Cấp tài khoản giáo viên/quản trị, phân quyền, khóa tài khoản và đặt lại mật khẩu trực tiếp trên bảng <code>USERS</code>.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <button type="button" class="btn-hk-outline" onclick="App.loadUsers(true)">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Tải lại</span>
+        </button>
+        <button type="button" class="btn-hk" data-roles="ADMIN" onclick="App.openUserModal()">
+          <i class="bi bi-person-plus-fill"></i>
+          <span>Thêm tài khoản</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 4 KPI Stat Cards -->
+    <div class="stat-grid">
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--brand">
+          <i class="bi bi-people-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Tổng tài khoản</div>
+          <div id="kpi-users-total" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Trong bảng USERS</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--info">
+          <i class="bi bi-shield-fill-check"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Quản trị viên</div>
+          <div id="kpi-users-admin" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Vai trò ADMIN</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--success">
+          <i class="bi bi-person-workspace"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Giáo viên</div>
+          <div id="kpi-users-teacher" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Vai trò TEACHER</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--danger">
+          <i class="bi bi-lock-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Đang tạm khóa</div>
+          <div id="kpi-users-inactive" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Trạng thái INACTIVE</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Thanh tìm kiếm & lọc -->
+    <div class="toolbar-card no-print">
+      <div class="toolbar-group">
+        <div class="input-wrap" style="flex: 1; min-width: 210px;">
+          <i class="bi bi-search input-icon"></i>
+          <input
+            id="user-search"
+            type="text"
+            class="form-control has-icon"
+            placeholder="Tìm theo họ tên, tên đăng nhập hoặc mã tài khoản..."
+            oninput="App.renderUsersTable()"
+          />
+        </div>
+        <select
+          id="user-role-filter"
+          class="form-select"
+          style="width: auto; min-width: 165px;"
+          onchange="App.renderUsersTable()"
+        >
+          <option value="">Tất cả vai trò</option>
+          <option value="ADMIN">Quản trị viên (ADMIN)</option>
+          <option value="TEACHER">Giáo viên (TEACHER)</option>
+        </select>
+        <select
+          id="user-status-filter"
+          class="form-select"
+          style="width: auto; min-width: 165px;"
+          onchange="App.renderUsersTable()"
+        >
+          <option value="">Tất cả trạng thái</option>
+          <option value="ACTIVE">Đang hoạt động</option>
+          <option value="INACTIVE">Đang tạm khóa</option>
+        </select>
+      </div>
+      <span id="user-count-badge" class="badge-hk badge-hk--brand">0 tài khoản</span>
+    </div>
+
+    <!-- Bảng danh sách tài khoản -->
+    <div class="table-card">
+      <div class="hk-table-wrap hk-table-wrap--mobile-compact">
+        <table class="hk-table">
+          <thead>
+            <tr>
+              <th>Người dùng</th>
+              <th class="hk-col-mobile-hide">Tên đăng nhập</th>
+              <th>Vai trò</th>
+              <th>Trạng thái</th>
+              <th class="no-print" style="text-align: right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody">
+            <tr>
+              <td colspan="5">
+                <div class="empty-state">
+                  <i class="bi bi-hourglass-split"></i>
+                  Đang tải danh sách tài khoản...
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Modal Thêm / Chỉnh sửa tài khoản -->
+<div id="modal-user-form" class="modal-backdrop hidden" onclick="App.handleUserBackdropClose(event)">
+  <div class="modal-card" style="max-width: 500px;" role="dialog" aria-modal="true" aria-labelledby="uf-title">
+    <div class="modal-head">
+      <h3 id="uf-title" class="modal-title">Thêm tài khoản mới</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeUserModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <form id="uf-form" onsubmit="App.handleSaveUser(event)">
+      <div class="modal-body">
+        <div id="uf-error" class="alert-error hidden" role="alert">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span id="uf-error-text"></span>
+        </div>
+
+        <input id="uf-userid" type="hidden" />
+
+        <div class="form-grid">
+          <div class="span-12">
+            <label class="form-label" for="uf-fullname">Họ và tên</label>
+            <input id="uf-fullname" class="form-control" type="text" placeholder="Ví dụ: Cô Phạm Thanh Thảo" required />
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="uf-username">Tên đăng nhập</label>
+            <input id="uf-username" class="form-control" type="text" placeholder="Ví dụ: gv03" required />
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="uf-role">Vai trò</label>
+            <select id="uf-role" class="form-select">
+              <option value="TEACHER">Giáo viên (TEACHER)</option>
+              <option value="ADMIN">Quản trị viên (ADMIN)</option>
+            </select>
+          </div>
+
+          <div id="uf-password-wrap" class="span-6">
+            <label class="form-label" for="uf-password">Mật khẩu khởi tạo</label>
+            <div class="input-wrap">
+              <input id="uf-password" class="form-control has-toggle" type="password" minlength="6" placeholder="Tối thiểu 6 ký tự" />
+              <button
+                type="button"
+                class="password-toggle"
+                aria-label="Hiện/ẩn mật khẩu"
+                onclick="App.togglePassword('uf-password', this)"
+              >
+                <i class="bi bi-eye"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="uf-status">Trạng thái</label>
+            <select id="uf-status" class="form-select">
+              <option value="ACTIVE">Đang hoạt động (ACTIVE)</option>
+              <option value="INACTIVE">Tạm khóa (INACTIVE)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-hk-outline" onclick="App.closeUserModal()">Hủy</button>
+        <button id="uf-submit-btn" type="submit" class="btn-hk">Lưu tài khoản</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal Đặt lại mật khẩu (dành cho Admin) -->
+<div id="modal-reset-password" class="modal-backdrop hidden" onclick="App.handleUserBackdropClose(event)">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rp-title">
+    <div class="modal-head">
+      <h3 id="rp-title" class="modal-title">Đặt lại mật khẩu</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeResetPasswordModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <form id="rp-form" onsubmit="App.handleResetUserPassword(event)">
+      <div class="modal-body">
+        <div id="rp-error" class="alert-error hidden" role="alert">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span id="rp-error-text"></span>
+        </div>
+
+        <input id="rp-userid" type="hidden" />
+        <p style="margin: 0 0 14px; font-size: 13.5px; color: var(--hk-text-soft);">
+          Đặt mật khẩu mới cho tài khoản: <strong id="rp-user-label" style="color: var(--hk-brand-900);">—</strong>
+        </p>
+
+        <div class="form-group" style="margin-bottom: 0;">
+          <label class="form-label" for="rp-password">Mật khẩu mới (tối thiểu 6 ký tự)</label>
+          <div class="input-wrap">
+            <input id="rp-password" class="form-control has-toggle" type="password" minlength="6" placeholder="Nhập mật khẩu mới" required />
+            <button
+              type="button"
+              class="password-toggle"
+              aria-label="Hiện/ẩn mật khẩu"
+              onclick="App.togglePassword('rp-password', this)"
+            >
+              <i class="bi bi-eye"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-hk-outline" onclick="App.closeResetPasswordModal()">Hủy</button>
+        <button id="rp-submit-btn" type="submit" class="btn-accent">Đặt lại mật khẩu</button>
+      </div>
+    </form>
+  </div>
+</div>

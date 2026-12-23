@@ -41,8 +41,12 @@
     </div>
 
     <div>
-      <div class="sidebar__group-label">Hệ thống</div>
+      <div class="sidebar__group-label">Quản trị & Hệ thống</div>
       <div class="sidebar__list">
+        <button class="sidebar__link" data-page="users" data-roles="ADMIN" onclick="App.showPage('users')">
+          <i class="bi bi-person-badge-fill"></i>
+          <span>Tài khoản người dùng</span>
+        </button>
         <button class="sidebar__link" type="button" onclick="App.openChangePasswordModal()">
           <i class="bi bi-shield-lock-fill"></i>
           <span>Đổi mật khẩu</span>
@@ -85,9 +89,13 @@
       <i class="bi bi-people"></i>
       <span>Học viên</span>
     </button>
-    <button class="mobile-nav__btn" type="button" onclick="App.openChangePasswordModal()">
-      <i class="bi bi-person-gear"></i>
+    <button class="mobile-nav__btn" data-page="users" data-roles="ADMIN" onclick="App.showPage('users')">
+      <i class="bi bi-person-badge"></i>
       <span>Tài khoản</span>
+    </button>
+    <button class="mobile-nav__btn" data-roles="TEACHER" type="button" onclick="App.openChangePasswordModal()">
+      <i class="bi bi-shield-lock"></i>
+      <span>Đổi MK</span>
     </button>
   </div>
 </nav>
