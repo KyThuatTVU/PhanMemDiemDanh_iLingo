@@ -1,0 +1,76 @@
+<header class="navbar">
+  <div class="navbar-inner">
+    <div class="nav-left">
+      <div class="brand-wrap">
+        <div class="brand-logo">iL</div>
+        <div>
+          <div class="brand-name">iLingGO Trà Cú</div>
+          <div class="brand-sub">Quản lý Điểm danh</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Điều hướng chính">
+        <button class="btn btn-ghost" data-page="attendance" data-roles="ADMIN,TEACHER" onclick="App.showPage('attendance')">
+          Điểm danh
+        </button>
+        <button class="btn btn-ghost" data-page="classes" data-roles="ADMIN,TEACHER" onclick="App.showPage('classes')">
+          Lớp học
+        </button>
+        <button class="btn btn-ghost" data-page="students" data-roles="ADMIN" onclick="App.showPage('students')">
+          Học viên
+        </button>
+      </nav>
+    </div>
+
+    <div class="nav-user">
+      <div class="user-chip">
+        <div id="nav-user-avatar" class="user-avatar">AD</div>
+        <div class="user-meta">
+          <span id="nav-user-name" class="user-name">—</span>
+          <span id="nav-user-role" class="role-badge">—</span>
+        </div>
+      </div>
+
+      <button type="button" class="btn" onclick="App.openChangePasswordModal()">
+        Đổi mật khẩu
+      </button>
+      <button type="button" class="btn btn-danger-soft" onclick="App.handleLogout()">
+        Đăng xuất
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- Hộp thoại Đổi mật khẩu -->
+<div id="modal-change-password" class="modal-backdrop hidden" onclick="App.handleBackdropClose(event)">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cp-title">
+    <div class="modal-header">
+      <h3 id="cp-title" class="modal-title">Đổi mật khẩu</h3>
+      <button type="button" class="btn btn-ghost" style="padding: 4px 10px;" onclick="App.closeChangePasswordModal()">✕</button>
+    </div>
+
+    <div id="cp-error" class="alert-error hidden" role="alert">
+      <span id="cp-error-text"></span>
+    </div>
+
+    <form id="cp-form" onsubmit="App.handleChangePassword(event)">
+      <div class="form-group">
+        <label for="cp-old">Mật khẩu hiện tại</label>
+        <input id="cp-old" class="form-input" type="password" required />
+      </div>
+      <div class="form-group">
+        <label for="cp-new">Mật khẩu mới (tối thiểu 6 ký tự)</label>
+        <input id="cp-new" class="form-input" type="password" minlength="6" required />
+      </div>
+      <div class="form-group">
+        <label for="cp-confirm">Nhập lại mật khẩu mới</label>
+        <input id="cp-confirm" class="form-input" type="password" minlength="6" required />
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick="App.closeChangePasswordModal()">Hủy</button>
+        <button id="cp-submit-btn" type="submit" class="btn btn-primary">Lưu mật khẩu</button>
+      </div>
+    </form>
+  </div>
+</div>

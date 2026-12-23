@@ -1,0 +1,89 @@
+<div class="auth-card">
+  <div class="auth-header">
+    <div class="brand-logo lg">iL</div>
+    <h1 class="auth-title">iLingGO Trà Cú</h1>
+    <p class="auth-subtitle">Hệ thống Quản lý Điểm danh Học viên</p>
+  </div>
+
+  <!-- Khung báo lỗi (chỉ hiện khi sai tài khoản / thiếu thông tin) -->
+  <div id="login-error" class="alert-error hidden" role="alert">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="12" cy="12" r="10"></circle>
+      <line x1="12" y1="8" x2="12" y2="12"></line>
+      <line x1="12" y1="16" x2="12.01" y2="16"></line>
+    </svg>
+    <span id="login-error-text"></span>
+  </div>
+
+  <form id="login-form" onsubmit="App.handleLogin(event)" novalidate>
+    <div class="form-group">
+      <label for="login-username">Tên đăng nhập</label>
+      <div class="input-wrap">
+        <span class="input-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+        </span>
+        <input
+          id="login-username"
+          class="form-input with-icon"
+          type="text"
+          autocomplete="username"
+          placeholder="Nhập tên đăng nhập"
+          oninput="App.clearLoginError()"
+          required
+        />
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="login-password">Mật khẩu</label>
+      <div class="input-wrap">
+        <span class="input-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </span>
+        <input
+          id="login-password"
+          class="form-input with-icon with-toggle"
+          type="password"
+          autocomplete="current-password"
+          placeholder="Nhập mật khẩu"
+          oninput="App.clearLoginError()"
+          required
+        />
+        <button
+          type="button"
+          class="password-toggle"
+          aria-label="Hiện hoặc ẩn mật khẩu"
+          onclick="App.togglePassword('login-password', this)"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="auth-options">
+      <label class="checkbox-label">
+        <input id="login-remember" type="checkbox" checked />
+        <span>Ghi nhớ đăng nhập</span>
+      </label>
+    </div>
+
+    <button id="login-submit-btn" type="submit" class="btn btn-primary btn-lg">
+      <span id="login-spinner" class="spinner hidden"></span>
+      <span id="login-btn-text">Đăng nhập</span>
+    </button>
+  </form>
+
+  <div class="auth-footer">
+    Quên mật khẩu hoặc cần cấp tài khoản?<br />
+    Vui lòng liên hệ Quản trị viên trung tâm <strong>iLingGO Trà Cú</strong>.
+  </div>
+</div>

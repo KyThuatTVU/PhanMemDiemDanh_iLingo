@@ -1,0 +1,291 @@
+<script>
+  /**
+   * Bộ điều khiển xác thực (Auth Guard), điều hướng theo phân quyền và thông báo UI.
+   */
+  const App = {
+    STORAGE_KEY: 'ilinggo_session_token',
+
+    state: {
+      token: null,
+      user: null,
+      currentPage: 'attendance',
+      isSubmitting: false,
+    },
+
+    /* ===== Quản lý Token cục bộ ===== */
+    getStoredToken() {
+      return (
+        sessionStorage.getItem(this.STORAGE_KEY) ||
+        localStorage.getItem(this.STORAGE_KEY) ||
+        null
+      );
+    },
+
+    saveToken(token, remember) {
+      this.clearStoredToken();
+      if (remember) {
+        localStorage.setItem(this.STORAGE_KEY, token);
+      } else {
+        sessionStorage.setItem(this.STORAGE_KEY, token);
+      }
+    },
+
+    clearStoredToken() {
+      localStorage.removeItem(this.STORAGE_KEY);
+      sessionStorage.removeItem(this.STORAGE_KEY);
+    },
+
+    /* ===== Khởi động ứng dụng (Auth Guard) ===== */
+    async boot() {
+      const savedToken = this.getStoredToken();
+      if (!savedToken) {
+        this.enterLoginView();
+        return;
+      }
+
+      try {
+        const res = await Api.call('apiVerifySession', savedToken);
+        if (res && res.ok && res.data && res.data.user) {
+          this.state.token = savedToken;
+          this.state.user = res.data.user;
+          this.enterAppView();
+          return;
+        }
+      } catch (_err) {
+        // Phiên hết hạn hoặc lỗi mạng -> quay về màn đăng nhập sạch sẽ
+      }
+
+      this.clearStoredToken();
+      this.enterLoginView();
+    },
+
+    enterLoginView() {
+      document.getElementById('screen-boot').classList.add('hidden');
+      document.getElementById('screen-app').classList.add('hidden');
+      document.getElementById('screen-login').classList.remove('hidden');
+
+      const userInput = document.getElementById('login-username');
+      if (userInput) {
+        setTimeout(() => userInput.focus(), 50);
+      }
+    },
+
+    enterAppView() {
+      const user = this.state.user;
+      document.getElementById('screen-boot').classList.add('hidden');
+      document.getElementById('screen-login').classList.add('hidden');
+      document.getElementById('screen-app').classList.remove('hidden');
+
+      // Hiển thị tên, avatar và vai trò trên Navbar
+      const nameEl = document.getElementById('nav-user-name');
+      const roleEl = document.getElementById('nav-user-role');
+      const avatarEl = document.getElementById('nav-user-avatar');
+
+      const fullName = user.FullName || user.Username;
+      const isAdmin = user.Role === 'ADMIN';
+      nameEl.textContent = fullName;
+      roleEl.textContent = isAdmin ? 'Quản trị viên' : 'Giáo viên';
+      roleEl.classList.toggle('admin', isAdmin);
+      avatarEl.textContent = this.getInitials(fullName);
+
+      // Áp dụng phân quyền hiển thị menu
+      document.querySelectorAll('.nav-tabs [data-roles]').forEach((btn) => {
+        const roles = btn.dataset.roles.split(',').map((r) => r.trim());
+        btn.classList.toggle('hidden', !roles.includes(user.Role));
+      });
+
+      this.showPage('attendance');
+    },
+
+    getInitials(name) {
+      const parts = String(name || 'U').trim().split(/\s+/);
+      if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    },
+
+    /* ===== Điều hướng trang (chỉ cho phép khi đã đăng nhập) ===== */
+    showPage(pageName) {
+      if (!this.state.user) {
+        this.enterLoginView();
+        return;
+      }
+
+      this.state.currentPage = pageName;
+      document.querySelectorAll('#screen-app .page').forEach((el) => {
+        el.classList.toggle('active', el.id === 'page-' + pageName);
+      });
+      document.querySelectorAll('.nav-tabs .btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.page === pageName);
+      });
+    },
+
+    /* ===== Xử lý Đăng nhập ===== */
+    showLoginError(msg) {
+      const box = document.getElementById('login-error');
+      const txt = document.getElementById('login-error-text');
+      txt.textContent = msg;
+      box.classList.remove('hidden');
+    },
+
+    clearLoginError() {
+      document.getElementById('login-error').classList.add('hidden');
+    },
+
+    setLoginLoading(loading) {
+      this.state.isSubmitting = loading;
+      const btn = document.getElementById('login-submit-btn');
+      const spinner = document.getElementById('login-spinner');
+      const label = document.getElementById('login-btn-text');
+
+      btn.disabled = loading;
+      spinner.classList.toggle('hidden', !loading);
+      label.textContent = loading ? 'Đang đăng nhập...' : 'Đăng nhập';
+    },
+
+    async handleLogin(event) {
+      event.preventDefault();
+      if (this.state.isSubmitting) return;
+
+      const username = document.getElementById('login-username').value.trim();
+      const password = document.getElementById('login-password').value;
+      const remember = document.getElementById('login-remember').checked;
+
+      this.clearLoginError();
+
+      if (!username) {
+        this.showLoginError('Vui lòng nhập tên đăng nhập.');
+        document.getElementById('login-username').focus();
+        return;
+      }
+      if (!password) {
+        this.showLoginError('Vui lòng nhập mật khẩu.');
+        document.getElementById('login-password').focus();
+        return;
+      }
+
+      this.setLoginLoading(true);
+      try {
+        const res = await Api.call('apiLogin', username, password);
+        if (res && res.ok && res.data) {
+          this.state.token = res.data.token;
+          this.state.user = res.data.user;
+          this.saveToken(res.data.token, remember);
+          document.getElementById('login-password').value = '';
+          this.enterAppView();
+          this.toast(`Xin chào, ${res.data.user.FullName}!`, 'success');
+        } else {
+          this.showLoginError((res && res.error) || 'Đăng nhập thất bại. Vui lòng kiểm tra lại.');
+          document.getElementById('login-password').select();
+        }
+      } catch (err) {
+        this.showLoginError(err.message || 'Không thể kết nối máy chủ. Vui lòng thử lại.');
+      } finally {
+        this.setLoginLoading(false);
+      }
+    },
+
+    /* ===== Xử lý Đăng xuất ===== */
+    async handleLogout() {
+      const token = this.state.token;
+      this.state.token = null;
+      this.state.user = null;
+      this.clearStoredToken();
+      this.enterLoginView();
+      this.toast('Đã đăng xuất khỏi hệ thống.', 'info');
+
+      if (token) {
+        try {
+          await Api.call('apiLogout', token);
+        } catch (_e) {
+          // Đã xóa phiên ở trình duyệt
+        }
+      }
+    },
+
+    /* ===== Hiện / Ẩn mật khẩu ===== */
+    togglePassword(inputId, btn) {
+      const input = document.getElementById(inputId);
+      if (!input) return;
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      btn.innerHTML = isHidden
+        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    },
+
+    /* ===== Đổi mật khẩu ===== */
+    openChangePasswordModal() {
+      document.getElementById('cp-form').reset();
+      document.getElementById('cp-error').classList.add('hidden');
+      document.getElementById('modal-change-password').classList.remove('hidden');
+      setTimeout(() => document.getElementById('cp-old').focus(), 50);
+    },
+
+    closeChangePasswordModal() {
+      document.getElementById('modal-change-password').classList.add('hidden');
+    },
+
+    handleBackdropClose(event) {
+      if (event.target.id === 'modal-change-password') {
+        this.closeChangePasswordModal();
+      }
+    },
+
+    async handleChangePassword(event) {
+      event.preventDefault();
+      const oldPass = document.getElementById('cp-old').value;
+      const newPass = document.getElementById('cp-new').value;
+      const confirmPass = document.getElementById('cp-confirm').value;
+      const errBox = document.getElementById('cp-error');
+      const errTxt = document.getElementById('cp-error-text');
+      const btn = document.getElementById('cp-submit-btn');
+
+      errBox.classList.add('hidden');
+      if (newPass.length < 6) {
+        errTxt.textContent = 'Mật khẩu mới phải có ít nhất 6 ký tự.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      if (newPass !== confirmPass) {
+        errTxt.textContent = 'Mật khẩu nhập lại không khớp.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Đang lưu...';
+      try {
+        const res = await Api.call('apiChangePassword', this.state.token, oldPass, newPass);
+        if (res && res.ok) {
+          this.closeChangePasswordModal();
+          this.toast('Đổi mật khẩu thành công!', 'success');
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể đổi mật khẩu.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = err.message || 'Lỗi kết nối máy chủ.';
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Lưu mật khẩu';
+      }
+    },
+
+    /* ===== Thông báo nổi (Toast) ===== */
+    toast(message, type) {
+      const container = document.getElementById('toast-container');
+      const el = document.createElement('div');
+      el.className = 'toast ' + (type || 'info');
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.remove();
+      }, 3200);
+    },
+  };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    App.boot();
+  });
+</script>

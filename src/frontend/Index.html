@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <base target="_top" />
+    <meta charset="UTF-8" />
+    <title>iLingGO Trà Cú - Điểm Danh Học Viên</title>
+    <?!= include('frontend/styles/Styles'); ?>
+  </head>
+  <body>
+    <!-- Màn hình chờ kiểm tra phiên đăng nhập (chống nhấp nháy khi F5) -->
+    <div id="screen-boot" class="boot-screen">
+      <div class="boot-card">
+        <div class="brand-logo lg">iL</div>
+        <div class="spinner dark"></div>
+        <p class="muted" style="margin: 12px 0 0;">Đang tải hệ thống iLingGO Trà Cú...</p>
+      </div>
+    </div>
+
+    <!-- Màn hình Đăng nhập độc lập (KHÔNG hiện thanh menu ứng dụng) -->
+    <div id="screen-login" class="auth-screen hidden">
+      <?!= include('frontend/pages/LoginPage'); ?>
+    </div>
+
+    <!-- Khung ứng dụng chính (CHỈ hiện sau khi đăng nhập thành công) -->
+    <div id="screen-app" class="app-shell hidden">
+      <?!= include('frontend/components/Navbar'); ?>
+
+      <main class="container">
+        <?!= include('frontend/pages/AttendancePage'); ?>
+        <?!= include('frontend/pages/ClassesPage'); ?>
+        <?!= include('frontend/pages/StudentsPage'); ?>
+      </main>
+    </div>
+
+    <!-- Thông báo nổi (Toast) -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <?!= include('frontend/scripts/Api'); ?>
+    <?!= include('frontend/scripts/App'); ?>
+  </body>
+</html>

@@ -1,0 +1,42 @@
+<script>
+  /**
+   * Wrapper Promise cho google.script.run có giới hạn thời gian chờ (timeout)
+   * giúp giao diện không bao giờ bị treo nút khi mạng chập chờn.
+   */
+  const Api = {
+    TIMEOUT_MS: 20000,
+
+    call(fnName, ...args) {
+      return new Promise((resolve, reject) => {
+        if (typeof google === 'undefined' || !google.script || !google.script.run) {
+          reject(new Error('Không tìm thấy môi trường máy chủ ứng dụng.'));
+          return;
+        }
+
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('Kết nối máy chủ quá thời gian chờ. Vui lòng thử lại.'));
+          }
+        }, this.TIMEOUT_MS);
+
+        google.script.run
+          .withSuccessHandler((res) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(res);
+            }
+          })
+          .withFailureHandler((err) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(err instanceof Error ? err : new Error(String(err || 'Lỗi máy chủ')));
+            }
+          })[fnName](...args);
+      });
+    },
+  };
+</script>

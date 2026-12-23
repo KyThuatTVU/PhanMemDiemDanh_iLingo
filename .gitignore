@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Build output (tự động sinh bởi npm run build)
+dist/
+
+# Clasp credentials (KHÔNG đẩy token lên Git)
+.clasprc.json
+
+# Environment & secrets
+.env
+.env.local
+
+# Logs, Word temp lock files & OS files
+*.log
+~$*
+.DS_Store
+Thumbs.db

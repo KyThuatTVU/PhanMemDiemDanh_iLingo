@@ -1,0 +1,22 @@
+{
+  "name": "ilinggo-tracu-attendance",
+  "version": "1.0.0",
+  "description": "Phần mềm điểm danh học viên trung tâm iLingGO Trà Cú (Google Apps Script + Google Sheets)",
+  "private": true,
+  "scripts": {
+    "validate": "node scripts/validate.mjs",
+    "clasp:login": "npx @google/clasp login",
+    "clasp:status": "npx @google/clasp status",
+    "push": "npm run validate && npx @google/clasp push",
+    "push:force": "npm run validate && npx @google/clasp push --force",
+    "pull": "npx @google/clasp pull",
+    "open": "npx @google/clasp open",
+    "deployments": "npx @google/clasp deployments",
+    "deploy": "npm run push:force && npx @google/clasp deploy --deploymentId AKfycbx1Ga4t1kvEX2T_p5DjBDKgrLwBl165vcmzP8nLD1o3StfwZHYKjQOCBHOJ5Na6qcLp --description \"Cập nhật iLingGO_App\"",
+    "logs": "npx @google/clasp logs"
+  },
+  "devDependencies": {
+    "@google/clasp": "^2.4.2",
+    "@types/google-apps-script": "^1.0.94"
+  }
+}
