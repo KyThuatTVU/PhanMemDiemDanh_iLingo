@@ -1,9 +1,75 @@
 <section id="page-attendance" class="page">
-  <div class="card">
-    <h2 style="margin-top: 0;">Điểm danh lớp học</h2>
-    <p class="muted">Chọn lớp và ngày học để tải danh sách học viên từ bảng <code>STUDENTS</code> và lưu vào <code>ATTENDANCE</code>.</p>
-    <div id="attendance-content" class="status-box">
-      Sẵn sàng phát triển tính năng điểm danh theo lớp và ngày.
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Bảng điểm danh lớp học</h1>
+        <p class="page-header__sub">
+          Chọn lớp và ngày học, đánh dấu trạng thái và nhấn <strong>Lưu điểm danh</strong> để đồng bộ vào bảng <code>ATTENDANCE</code>.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <button
+          id="att-compact-btn"
+          type="button"
+          class="btn-hk-outline"
+          onclick="App.toggleCompactAttendance()"
+        >
+          <i class="bi bi-arrows-collapse"></i>
+          <span>Xem gọn</span>
+        </button>
+        <button
+          id="att-save-btn"
+          type="button"
+          class="btn-hk"
+          onclick="App.saveAttendance()"
+        >
+          <i class="bi bi-check2-circle"></i>
+          <span id="att-save-text">Lưu điểm danh</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Thanh chọn lớp nhanh dạng Pill + chọn ngày -->
+    <div class="toolbar-card no-print">
+      <div id="att-class-pills" class="class-pills-bar" style="flex: 1;">
+        <span class="text-muted" style="font-size: 13px;">Đang tải danh sách lớp...</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <label class="form-label" for="att-date" style="margin: 0; white-space: nowrap;">Ngày học:</label>
+        <input
+          id="att-date"
+          type="date"
+          class="form-control"
+          style="width: auto;"
+          onchange="App.loadAttendanceBoard()"
+        />
+      </div>
+    </div>
+
+    <!-- Bảng điểm danh đa mật độ (Desktop Table -> Mobile Card 3 cột + Segmented Pill Bar) -->
+    <div id="att-board" class="table-card att-board">
+      <div class="hk-table-wrap">
+        <table class="hk-table">
+          <thead>
+            <tr>
+              <th style="width: 56px;">STT</th>
+              <th>Học viên</th>
+              <th>Trạng thái điểm danh</th>
+              <th style="width: 240px;">Ghi chú</th>
+            </tr>
+          </thead>
+          <tbody id="att-tbody">
+            <tr>
+              <td colspan="4">
+                <div class="empty-state">
+                  <i class="bi bi-calendar2-check"></i>
+                  Chọn lớp học phía trên để tải danh sách điểm danh.
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </section>

@@ -1,15 +1,55 @@
 <script>
   /**
-   * Bộ điều khiển xác thực (Auth Guard), điều hướng theo phân quyền và thông báo UI.
+   * Bộ điều khiển trung tâm cho iLingGO Trà Cú — Design System 60-30-10.
+   * Bao gồm: Auth Guard, Sidebar/Drawer, Overview Chart.js, Điểm danh Adaptive Density, Lớp & Học viên.
    */
   const App = {
     STORAGE_KEY: 'ilinggo_session_token',
+    ATTENDANCE_OPTIONS: ['Có mặt', 'Đi trễ', 'Vắng có phép', 'Vắng không phép'],
 
     state: {
       token: null,
       user: null,
-      currentPage: 'attendance',
+      currentPage: 'overview',
       isSubmitting: false,
+      classes: [],
+      students: [],
+      selectedClassId: '',
+      attendanceRows: [],
+      attendanceDirty: false,
+      overviewChart: null,
+    },
+
+    /* ===== Tiện ích chuỗi & ngày ===== */
+    escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    },
+
+    getTodayIso() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    },
+
+    formatVietnameseDate(dateObj) {
+      const days = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+      const d = dateObj || new Date();
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      return `${days[d.getDay()]}, ${dd}/${mm}/${d.getFullYear()}`;
+    },
+
+    getInitials(name) {
+      const parts = String(name || 'U').trim().split(/\s+/);
+      if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
     },
 
     /* ===== Quản lý Token cục bộ ===== */
@@ -23,11 +63,8 @@
 
     saveToken(token, remember) {
       this.clearStoredToken();
-      if (remember) {
-        localStorage.setItem(this.STORAGE_KEY, token);
-      } else {
-        sessionStorage.setItem(this.STORAGE_KEY, token);
-      }
+      if (remember) localStorage.setItem(this.STORAGE_KEY, token);
+      else sessionStorage.setItem(this.STORAGE_KEY, token);
     },
 
     clearStoredToken() {
@@ -35,7 +72,7 @@
       sessionStorage.removeItem(this.STORAGE_KEY);
     },
 
-    /* ===== Khởi động ứng dụng (Auth Guard) ===== */
+    /* ===== Khởi động Auth Guard ===== */
     async boot() {
       const savedToken = this.getStoredToken();
       if (!savedToken) {
@@ -52,7 +89,7 @@
           return;
         }
       } catch (_err) {
-        // Phiên hết hạn hoặc lỗi mạng -> quay về màn đăng nhập sạch sẽ
+        // Phiên hết hạn -> về màn đăng nhập
       }
 
       this.clearStoredToken();
@@ -63,11 +100,8 @@
       document.getElementById('screen-boot').classList.add('hidden');
       document.getElementById('screen-app').classList.add('hidden');
       document.getElementById('screen-login').classList.remove('hidden');
-
       const userInput = document.getElementById('login-username');
-      if (userInput) {
-        setTimeout(() => userInput.focus(), 50);
-      }
+      if (userInput) setTimeout(() => userInput.focus(), 60);
     },
 
     enterAppView() {
@@ -76,55 +110,77 @@
       document.getElementById('screen-login').classList.add('hidden');
       document.getElementById('screen-app').classList.remove('hidden');
 
-      // Hiển thị tên, avatar và vai trò trên Navbar
-      const nameEl = document.getElementById('nav-user-name');
-      const roleEl = document.getElementById('nav-user-role');
-      const avatarEl = document.getElementById('nav-user-avatar');
-
       const fullName = user.FullName || user.Username;
-      const isAdmin = user.Role === 'ADMIN';
-      nameEl.textContent = fullName;
-      roleEl.textContent = isAdmin ? 'Quản trị viên' : 'Giáo viên';
-      roleEl.classList.toggle('admin', isAdmin);
-      avatarEl.textContent = this.getInitials(fullName);
+      const roleLabel = user.Role === 'ADMIN' ? 'Quản trị viên' : 'Giáo viên';
 
-      // Áp dụng phân quyền hiển thị menu
-      document.querySelectorAll('.nav-tabs [data-roles]').forEach((btn) => {
-        const roles = btn.dataset.roles.split(',').map((r) => r.trim());
-        btn.classList.toggle('hidden', !roles.includes(user.Role));
+      document.getElementById('topbar-hello').textContent = `Xin chào, ${fullName}`;
+      document.getElementById('topbar-date').textContent = this.formatVietnameseDate(new Date());
+      document.getElementById('nav-user-name').textContent = fullName;
+      document.getElementById('nav-user-avatar').textContent = this.getInitials(fullName);
+      document.getElementById('sidebar-user-role').textContent = roleLabel;
+
+      // Áp dụng phân quyền hiển thị trên Sidebar & Mobile Bottom Nav
+      document.querySelectorAll('[data-roles]').forEach((el) => {
+        const roles = el.dataset.roles.split(',').map((r) => r.trim());
+        el.classList.toggle('hidden', !roles.includes(user.Role));
       });
 
-      this.showPage('attendance');
+      const dateInput = document.getElementById('att-date');
+      if (dateInput && !dateInput.value) {
+        dateInput.value = this.getTodayIso();
+      }
+
+      this.showPage('overview');
     },
 
-    getInitials(name) {
-      const parts = String(name || 'U').trim().split(/\s+/);
-      if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    /* ===== Sidebar Collapse (Desktop) & Drawer (Mobile) ===== */
+    toggleSidebar() {
+      const shell = document.getElementById('screen-app');
+      if (window.innerWidth <= 991.98) {
+        shell.classList.toggle('drawer-open');
+      } else {
+        shell.classList.toggle('sidebar-collapsed');
+      }
     },
 
-    /* ===== Điều hướng trang (chỉ cho phép khi đã đăng nhập) ===== */
+    closeDrawer() {
+      document.getElementById('screen-app').classList.remove('drawer-open');
+    },
+
+    /* ===== Điều hướng trang ===== */
     showPage(pageName) {
       if (!this.state.user) {
         this.enterLoginView();
         return;
       }
 
+      this.closeDrawer();
       this.state.currentPage = pageName;
+
       document.querySelectorAll('#screen-app .page').forEach((el) => {
         el.classList.toggle('active', el.id === 'page-' + pageName);
       });
-      document.querySelectorAll('.nav-tabs .btn').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.page === pageName);
+
+      document.querySelectorAll('.sidebar__link[data-page], .mobile-nav__btn[data-page]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.page === pageName);
       });
+
+      if (pageName === 'overview') this.loadOverview();
+      else if (pageName === 'attendance') this.initAttendancePage();
+      else if (pageName === 'classes') this.loadClasses();
+      else if (pageName === 'students') this.loadStudents();
     },
 
-    /* ===== Xử lý Đăng nhập ===== */
+    /* ===== Xử lý Đăng nhập & CapsLock ===== */
+    checkCapsLock(event) {
+      if (!event || typeof event.getModifierState !== 'function') return;
+      const isCaps = event.getModifierState('CapsLock');
+      document.getElementById('login-capslock').classList.toggle('hidden', !isCaps);
+    },
+
     showLoginError(msg) {
-      const box = document.getElementById('login-error');
-      const txt = document.getElementById('login-error-text');
-      txt.textContent = msg;
-      box.classList.remove('hidden');
+      document.getElementById('login-error-text').textContent = msg;
+      document.getElementById('login-error').classList.remove('hidden');
     },
 
     clearLoginError() {
@@ -133,13 +189,10 @@
 
     setLoginLoading(loading) {
       this.state.isSubmitting = loading;
-      const btn = document.getElementById('login-submit-btn');
-      const spinner = document.getElementById('login-spinner');
-      const label = document.getElementById('login-btn-text');
-
-      btn.disabled = loading;
-      spinner.classList.toggle('hidden', !loading);
-      label.textContent = loading ? 'Đang đăng nhập...' : 'Đăng nhập';
+      document.getElementById('login-submit-btn').disabled = loading;
+      document.getElementById('login-spinner').classList.toggle('hidden', !loading);
+      document.getElementById('login-icon').classList.toggle('hidden', loading);
+      document.getElementById('login-btn-text').textContent = loading ? 'Đang đăng nhập...' : 'Đăng nhập';
     },
 
     async handleLogin(event) {
@@ -151,7 +204,6 @@
       const remember = document.getElementById('login-remember').checked;
 
       this.clearLoginError();
-
       if (!username) {
         this.showLoginError('Vui lòng nhập tên đăng nhập.');
         document.getElementById('login-username').focus();
@@ -172,9 +224,9 @@
           this.saveToken(res.data.token, remember);
           document.getElementById('login-password').value = '';
           this.enterAppView();
-          this.toast(`Xin chào, ${res.data.user.FullName}!`, 'success');
+          this.toast(`Chào mừng ${res.data.user.FullName} trở lại!`, 'success');
         } else {
-          this.showLoginError((res && res.error) || 'Đăng nhập thất bại. Vui lòng kiểm tra lại.');
+          this.showLoginError((res && res.error) || 'Tên đăng nhập hoặc mật khẩu không đúng.');
           document.getElementById('login-password').select();
         }
       } catch (err) {
@@ -184,37 +236,33 @@
       }
     },
 
-    /* ===== Xử lý Đăng xuất ===== */
     async handleLogout() {
       const token = this.state.token;
       this.state.token = null;
       this.state.user = null;
+      this.state.classes = [];
+      this.state.students = [];
       this.clearStoredToken();
       this.enterLoginView();
-      this.toast('Đã đăng xuất khỏi hệ thống.', 'info');
-
+      this.toast('Đã đăng xuất an toàn.', 'info');
       if (token) {
         try {
           await Api.call('apiLogout', token);
-        } catch (_e) {
-          // Đã xóa phiên ở trình duyệt
-        }
+        } catch (_e) {}
       }
     },
 
-    /* ===== Hiện / Ẩn mật khẩu ===== */
     togglePassword(inputId, btn) {
       const input = document.getElementById(inputId);
       if (!input) return;
-      const isHidden = input.type === 'password';
-      input.type = isHidden ? 'text' : 'password';
-      btn.innerHTML = isHidden
-        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
-        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = show ? '<i class="bi bi-eye-slash"></i>' : '<i class="bi bi-eye"></i>';
     },
 
     /* ===== Đổi mật khẩu ===== */
     openChangePasswordModal() {
+      this.closeDrawer();
       document.getElementById('cp-form').reset();
       document.getElementById('cp-error').classList.add('hidden');
       document.getElementById('modal-change-password').classList.remove('hidden');
@@ -226,9 +274,7 @@
     },
 
     handleBackdropClose(event) {
-      if (event.target.id === 'modal-change-password') {
-        this.closeChangePasswordModal();
-      }
+      if (event.target.id === 'modal-change-password') this.closeChangePasswordModal();
     },
 
     async handleChangePassword(event) {
@@ -272,16 +318,476 @@
       }
     },
 
-    /* ===== Thông báo nổi (Toast) ===== */
+    /* ===== TRANG TỔNG QUAN (DASHBOARD + CHART.JS CHUẨN MỤC 5.2) ===== */
+    async loadOverview() {
+      try {
+        const res = await Api.call('apiGetDashboardData', this.state.token);
+        if (!res || !res.ok) {
+          if (res && res.code === 'UNAUTHORIZED') this.handleLogout();
+          return;
+        }
+        const d = res.data;
+        document.getElementById('kpi-students').textContent = d.kpi.totalStudents;
+        document.getElementById('kpi-classes').textContent = d.kpi.totalClasses;
+        document.getElementById('kpi-present').textContent = d.kpi.presentToday;
+        document.getElementById('kpi-absent').textContent = d.kpi.absentToday;
+        document.getElementById('overview-date-badge').textContent = d.today;
+
+        this.renderOverviewClassList(d.classSummary);
+        this.renderOverviewChart(d.classSummary);
+      } catch (err) {
+        this.toast('Không tải được dữ liệu tổng quan: ' + err.message, 'danger');
+      }
+    },
+
+    renderOverviewClassList(list) {
+      const box = document.getElementById('overview-class-list');
+      if (!list || list.length === 0) {
+        box.innerHTML = '<div class="empty-state"><i class="bi bi-easel2"></i>Chưa có lớp học nào.</div>';
+        return;
+      }
+      box.innerHTML = list
+        .map(
+          (c) => `
+          <div class="branch-item" style="cursor: pointer;" onclick="App.openClassAttendance('${this.escapeHtml(c.ClassID)}')">
+            <div class="branch-item__top">
+              <span class="branch-item__name">${this.escapeHtml(c.ClassName)}</span>
+              <span class="branch-item__rate">${c.AttendanceRate}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" style="width: ${c.AttendanceRate}%;"></div>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--hk-muted);">
+              <span>${this.escapeHtml(c.TeacherName)} • ${this.escapeHtml(c.Room)}</span>
+              <span>Có mặt: ${c.PresentCount}/${c.StudentCount}</span>
+            </div>
+          </div>`
+        )
+        .join('');
+    },
+
+    renderOverviewChart(list) {
+      if (typeof Chart === 'undefined') return;
+      const canvas = document.getElementById('overview-chart');
+      if (!canvas) return;
+
+      if (this.state.overviewChart) {
+        this.state.overviewChart.destroy();
+      }
+
+      const labels = list.map((c) => c.ClassName.split('(')[0].trim());
+      const presentData = list.map((c) => c.PresentCount);
+      const absentData = list.map((c) => c.AbsentCount);
+
+      // Đồng bộ Chart.js 100% theo Mục 5.2 của Design System
+      this.state.overviewChart = new Chart(canvas, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: 'Có mặt',
+              data: presentData,
+              backgroundColor: '#1E9482',
+              borderRadius: 5,
+              maxBarThickness: 26,
+              stack: 's1',
+            },
+            {
+              label: 'Vắng',
+              data: absentData,
+              backgroundColor: '#F59E0B',
+              borderRadius: 5,
+              maxBarThickness: 26,
+              stack: 's1',
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: {
+              stacked: true,
+              grid: { display: false },
+              ticks: { font: { family: 'Quicksand', size: 11 } },
+            },
+            y: {
+              stacked: true,
+              beginAtZero: true,
+              grid: { color: 'rgba(32, 48, 44, 0.07)' },
+              ticks: { stepSize: 1, font: { family: 'Quicksand', size: 11 } },
+            },
+          },
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: {
+                usePointStyle: true,
+                boxWidth: 8,
+                font: { family: 'Quicksand', size: 12 },
+              },
+            },
+            tooltip: {
+              backgroundColor: '#0B4239',
+              padding: 10,
+              cornerRadius: 8,
+              titleFont: { family: 'Quicksand' },
+              bodyFont: { family: 'Quicksand' },
+            },
+          },
+        },
+      });
+    },
+
+    /* ===== TRANG ĐIỂM DANH (ADAPTIVE DENSITY + DIRTY STATE) ===== */
+    openClassAttendance(classId) {
+      this.state.selectedClassId = classId;
+      this.showPage('attendance');
+    },
+
+    async initAttendancePage() {
+      if (this.state.classes.length === 0) {
+        await this.loadClasses(false);
+      }
+      if (!this.state.selectedClassId && this.state.classes.length > 0) {
+        this.state.selectedClassId = this.state.classes[0].ClassID;
+      }
+      this.renderClassPills();
+      if (this.state.selectedClassId) {
+        this.loadAttendanceBoard();
+      }
+    },
+
+    renderClassPills() {
+      const box = document.getElementById('att-class-pills');
+      if (this.state.classes.length === 0) {
+        box.innerHTML = '<span class="text-muted">Chưa có lớp học nào.</span>';
+        return;
+      }
+      box.innerHTML = this.state.classes
+        .map(
+          (c) => `
+          <button
+            type="button"
+            class="class-pill ${c.ClassID === this.state.selectedClassId ? 'is-active' : ''}"
+            onclick="App.selectAttendanceClass('${this.escapeHtml(c.ClassID)}')"
+          >
+            ${this.escapeHtml(c.ClassName)} (${c.StudentCount})
+          </button>`
+        )
+        .join('');
+    },
+
+    selectAttendanceClass(classId) {
+      this.state.selectedClassId = classId;
+      this.renderClassPills();
+      this.loadAttendanceBoard();
+    },
+
+    setAttendanceDirty(dirty) {
+      this.state.attendanceDirty = dirty;
+      const btn = document.getElementById('att-save-btn');
+      const txt = document.getElementById('att-save-text');
+      btn.classList.toggle('is-dirty', dirty);
+      txt.textContent = dirty ? 'Lưu thay đổi*' : 'Lưu điểm danh';
+    },
+
+    toggleCompactAttendance() {
+      const board = document.getElementById('att-board');
+      const compact = board.classList.toggle('is-compact');
+      const btn = document.getElementById('att-compact-btn');
+      btn.innerHTML = compact
+        ? '<i class="bi bi-arrows-expand"></i><span>Mở rộng</span>'
+        : '<i class="bi bi-arrows-collapse"></i><span>Xem gọn</span>';
+    },
+
+    async loadAttendanceBoard() {
+      const classId = this.state.selectedClassId;
+      const dateStr = document.getElementById('att-date').value || this.getTodayIso();
+      if (!classId) return;
+
+      const tbody = document.getElementById('att-tbody');
+      tbody.innerHTML =
+        '<tr><td colspan="4"><div class="empty-state"><i class="bi bi-hourglass-split"></i>Đang tải danh sách điểm danh...</div></td></tr>';
+      this.setAttendanceDirty(false);
+
+      try {
+        const res = await Api.call('apiGetAttendanceBoard', this.state.token, classId, dateStr);
+        if (!res || !res.ok) {
+          this.toast((res && res.error) || 'Không tải được bảng điểm danh.', 'danger');
+          return;
+        }
+        this.state.attendanceRows = res.data.rows || [];
+        this.renderAttendanceRows();
+      } catch (err) {
+        this.toast('Lỗi tải điểm danh: ' + err.message, 'danger');
+      }
+    },
+
+    getRowStatusClass(status) {
+      if (status === 'Đi trễ') return 'att-row--late';
+      if (status === 'Vắng có phép') return 'att-row--excused';
+      if (status === 'Vắng không phép') return 'att-row--absent';
+      return 'att-row--present';
+    },
+
+    renderAttendanceRows() {
+      const tbody = document.getElementById('att-tbody');
+      const rows = this.state.attendanceRows;
+      if (!rows.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="4"><div class="empty-state"><i class="bi bi-people"></i>Lớp này chưa có học viên nào.</div></td></tr>';
+        return;
+      }
+
+      const shortLabels = {
+        'Có mặt': 'Có mặt',
+        'Đi trễ': 'Đi trễ',
+        'Vắng có phép': 'Có phép',
+        'Vắng không phép': 'K.phép',
+      };
+
+      tbody.innerHTML = rows
+        .map((r, i) => {
+          const rowCls = this.getRowStatusClass(r.Status);
+          const buttons = this.ATTENDANCE_OPTIONS.map(
+            (opt) => `
+              <button
+                type="button"
+                class="seg-btn ${r.Status === opt ? 'is-active' : ''}"
+                data-val="${opt}"
+                onclick="App.setStudentStatus(${i}, '${opt}')"
+              >${shortLabels[opt]}</button>`
+          ).join('');
+
+          return `
+            <tr id="att-tr-${i}" class="${rowCls}">
+              <td class="att-cell-stt">${r.index}</td>
+              <td class="att-cell-student">
+                <div class="hk-table__person">
+                  <span class="hk-avatar">${this.getInitials(r.FullName)}</span>
+                  <div>
+                    <div class="hk-table__name">${this.escapeHtml(r.FullName)}</div>
+                    <div class="hk-table__meta">${this.escapeHtml(r.StudentID)} • ${this.escapeHtml(r.ParentPhone || 'Chưa có SĐT')}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="att-note-toggle"
+                  title="Mở/ẩn ô ghi chú"
+                  onclick="document.getElementById('att-tr-${i}').classList.toggle('is-note-open')"
+                >
+                  <i class="bi ${r.Note ? 'bi-chat-dots-fill' : 'bi-chat-dots'}" style="${r.Note ? 'color:var(--hk-accent-600);' : ''}"></i>
+                </button>
+              </td>
+              <td class="att-cell-status">
+                <div class="seg-bar">${buttons}</div>
+              </td>
+              <td class="att-cell-note">
+                <input
+                  type="text"
+                  class="form-control"
+                  style="padding: 6px 10px; font-size: 13px;"
+                  placeholder="Ghi chú buổi học..."
+                  value="${this.escapeHtml(r.Note)}"
+                  oninput="App.setStudentNote(${i}, this.value)"
+                />
+              </td>
+            </tr>`;
+        })
+        .join('');
+    },
+
+    setStudentStatus(index, status) {
+      if (!this.state.attendanceRows[index]) return;
+      this.state.attendanceRows[index].Status = status;
+      this.setAttendanceDirty(true);
+      this.renderAttendanceRows();
+    },
+
+    setStudentNote(index, note) {
+      if (!this.state.attendanceRows[index]) return;
+      this.state.attendanceRows[index].Note = note;
+      this.setAttendanceDirty(true);
+    },
+
+    async saveAttendance() {
+      const classId = this.state.selectedClassId;
+      const dateStr = document.getElementById('att-date').value || this.getTodayIso();
+      if (!classId || this.state.attendanceRows.length === 0) return;
+
+      const btn = document.getElementById('att-save-btn');
+      const txt = document.getElementById('att-save-text');
+      btn.disabled = true;
+      txt.textContent = 'Đang lưu...';
+
+      try {
+        const payload = this.state.attendanceRows.map((r) => ({
+          StudentID: r.StudentID,
+          Status: r.Status,
+          Note: r.Note,
+        }));
+        const res = await Api.call('apiSaveAttendanceBatch', this.state.token, classId, dateStr, payload);
+        if (res && res.ok) {
+          this.setAttendanceDirty(false);
+          this.toast(`Đã lưu điểm danh ${res.data.savedCount} học viên vào Google Sheets!`, 'success');
+        } else {
+          this.toast((res && res.error) || 'Không thể lưu điểm danh.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi khi lưu: ' + err.message, 'danger');
+      } finally {
+        btn.disabled = false;
+        if (!this.state.attendanceDirty) txt.textContent = 'Lưu điểm danh';
+      }
+    },
+
+    /* ===== TRANG LỚP HỌC ===== */
+    async loadClasses(showToast) {
+      try {
+        const res = await Api.call('apiGetClasses', this.state.token);
+        if (!res || !res.ok) return;
+        this.state.classes = res.data || [];
+        this.renderClassesTable();
+        this.populateStudentClassFilter();
+        if (showToast) this.toast('Đã làm mới danh sách lớp học.', 'info');
+      } catch (err) {
+        this.toast('Lỗi tải lớp học: ' + err.message, 'danger');
+      }
+    },
+
+    renderClassesTable() {
+      const tbody = document.getElementById('classes-tbody');
+      if (!tbody) return;
+      const rows = this.state.classes;
+      if (!rows.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="7"><div class="empty-state"><i class="bi bi-easel2"></i>Chưa có lớp học nào.</div></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows
+        .map(
+          (c) => `
+          <tr>
+            <td>
+              <div class="hk-table__name">${this.escapeHtml(c.ClassName)}</div>
+              <div class="hk-table__meta">${this.escapeHtml(c.ClassID)}</div>
+            </td>
+            <td>${this.escapeHtml(c.TeacherName)}</td>
+            <td class="hk-col-mobile-hide">${this.escapeHtml(c.Schedule || '—')}</td>
+            <td class="hk-col-mobile-hide">${this.escapeHtml(c.Room || '—')}</td>
+            <td><span class="badge-hk badge-hk--brand">${c.StudentCount} HV</span></td>
+            <td>
+              <span class="badge-hk ${String(c.Status).toUpperCase() === 'ACTIVE' ? 'badge-hk--success' : 'badge-hk--muted'}">
+                ${String(c.Status).toUpperCase() === 'ACTIVE' ? 'Đang mở' : 'Tạm ngưng'}
+              </span>
+            </td>
+            <td class="no-print" style="text-align: right;">
+              <button type="button" class="btn-hk-outline btn-sm" onclick="App.openClassAttendance('${this.escapeHtml(c.ClassID)}')">
+                <i class="bi bi-calendar2-check"></i> Điểm danh
+              </button>
+            </td>
+          </tr>`
+        )
+        .join('');
+    },
+
+    /* ===== TRANG HỌC VIÊN ===== */
+    async loadStudents(showToast) {
+      if (this.state.classes.length === 0) {
+        await this.loadClasses(false);
+      }
+      try {
+        const res = await Api.call('apiGetStudents', this.state.token, '');
+        if (!res || !res.ok) return;
+        this.state.students = res.data || [];
+        this.populateStudentClassFilter();
+        this.renderStudentsTable();
+        if (showToast) this.toast('Đã làm mới danh sách học viên.', 'info');
+      } catch (err) {
+        this.toast('Lỗi tải học viên: ' + err.message, 'danger');
+      }
+    },
+
+    populateStudentClassFilter() {
+      const sel = document.getElementById('student-class-filter');
+      if (!sel) return;
+      const current = sel.value;
+      sel.innerHTML =
+        '<option value="">Tất cả lớp học</option>' +
+        this.state.classes
+          .map((c) => `<option value="${this.escapeHtml(c.ClassID)}">${this.escapeHtml(c.ClassName)}</option>`)
+          .join('');
+      sel.value = current;
+    },
+
+    renderStudentsTable() {
+      const tbody = document.getElementById('students-tbody');
+      if (!tbody) return;
+      const q = (document.getElementById('student-search').value || '').trim().toLowerCase();
+      const classFilter = document.getElementById('student-class-filter').value || '';
+
+      const filtered = this.state.students.filter((s) => {
+        const matchClass = !classFilter || String(s.ClassID) === classFilter;
+        const matchQuery =
+          !q ||
+          String(s.FullName).toLowerCase().includes(q) ||
+          String(s.StudentID).toLowerCase().includes(q) ||
+          String(s.ParentPhone).toLowerCase().includes(q);
+        return matchClass && matchQuery;
+      });
+
+      document.getElementById('student-count-badge').textContent = `${filtered.length} học viên`;
+
+      if (!filtered.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="5"><div class="empty-state"><i class="bi bi-search"></i>Không tìm thấy học viên phù hợp.</div></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map(
+          (s) => `
+          <tr>
+            <td>
+              <div class="hk-table__person">
+                <span class="hk-avatar">${this.getInitials(s.FullName)}</span>
+                <div>
+                  <div class="hk-table__name">${this.escapeHtml(s.FullName)}</div>
+                  <div class="hk-table__meta">${this.escapeHtml(s.StudentID)}</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge-hk badge-hk--brand">${this.escapeHtml(s.ClassName)}</span></td>
+            <td class="hk-col-mobile-hide">${this.escapeHtml(s.DOB || '—')}</td>
+            <td>${this.escapeHtml(s.ParentPhone || '—')}</td>
+            <td>
+              <span class="badge-hk ${String(s.Status).toUpperCase() === 'ACTIVE' ? 'badge-hk--success' : 'badge-hk--warning'}">
+                ${String(s.Status).toUpperCase() === 'ACTIVE' ? 'Đang học' : 'Tạm nghỉ'}
+              </span>
+            </td>
+          </tr>`
+        )
+        .join('');
+    },
+
+    /* ===== SMART TOAST ===== */
     toast(message, type) {
+      const kind = type || 'info';
+      const icons = {
+        success: 'bi-check-circle-fill',
+        danger: 'bi-exclamation-circle-fill',
+        warning: 'bi-exclamation-triangle-fill',
+        info: 'bi-info-circle-fill',
+      };
       const container = document.getElementById('toast-container');
       const el = document.createElement('div');
-      el.className = 'toast ' + (type || 'info');
-      el.textContent = message;
+      el.className = `toast-hk toast-hk--${kind}`;
+      el.innerHTML = `<i class="bi ${icons[kind] || icons.info}"></i><span>${this.escapeHtml(message)}</span>`;
       container.appendChild(el);
-      setTimeout(() => {
-        el.remove();
-      }, 3200);
+      setTimeout(() => el.remove(), 3400);
     },
   };
 

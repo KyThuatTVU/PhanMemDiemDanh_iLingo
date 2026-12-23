@@ -1,9 +1,46 @@
 <section id="page-classes" class="page">
-  <div class="card">
-    <h2 style="margin-top: 0;">Quản lý lớp học</h2>
-    <p class="muted">Dữ liệu đồng bộ trực tiếp với trang tính <code>CLASSES</code>.</p>
-    <div id="classes-content" class="status-box">
-      Sẵn sàng hiển thị và thêm mới danh sách lớp học.
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Danh sách lớp học</h1>
+        <p class="page-header__sub">
+          Dữ liệu đồng bộ trực tiếp từ trang tính <code>CLASSES</code> trong <code>DB_iLingGO_TraCu</code>.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <button type="button" class="btn-hk-outline" onclick="App.loadClasses(true)">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Tải lại</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="table-card">
+      <div class="hk-table-wrap hk-table-wrap--mobile-compact">
+        <table class="hk-table">
+          <thead>
+            <tr>
+              <th>Mã lớp & Tên lớp</th>
+              <th>Giáo viên phụ trách</th>
+              <th class="hk-col-mobile-hide">Lịch học</th>
+              <th class="hk-col-mobile-hide">Phòng</th>
+              <th>Sĩ số</th>
+              <th>Trạng thái</th>
+              <th class="no-print" style="text-align: right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="classes-tbody">
+            <tr>
+              <td colspan="7">
+                <div class="empty-state">
+                  <i class="bi bi-hourglass-split"></i>
+                  Đang tải danh sách lớp học...
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </section>

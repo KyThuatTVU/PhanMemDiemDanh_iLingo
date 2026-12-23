@@ -1,75 +1,131 @@
-<header class="navbar">
-  <div class="navbar-inner">
-    <div class="nav-left">
-      <div class="brand-wrap">
-        <div class="brand-logo" role="img" aria-label="Logo iLingGO Trà Cú"></div>
-        <div>
-          <div class="brand-name">iLingGO Trà Cú</div>
-          <div class="brand-sub">Quản lý Điểm danh</div>
-        </div>
-      </div>
+<!-- Lớp phủ tối xanh khi mở Sidebar drawer trên Tablet/Mobile -->
+<div class="sidebar-backdrop" onclick="App.closeDrawer()"></div>
 
-      <nav class="nav-tabs" aria-label="Điều hướng chính">
-        <button class="btn btn-ghost" data-page="attendance" data-roles="ADMIN,TEACHER" onclick="App.showPage('attendance')">
-          Điểm danh
-        </button>
-        <button class="btn btn-ghost" data-page="classes" data-roles="ADMIN,TEACHER" onclick="App.showPage('classes')">
-          Lớp học
-        </button>
-        <button class="btn btn-ghost" data-page="students" data-roles="ADMIN" onclick="App.showPage('students')">
-          Học viên
-        </button>
-      </nav>
-    </div>
-
-    <div class="nav-user">
-      <div class="user-chip">
-        <div id="nav-user-avatar" class="user-avatar">AD</div>
-        <div class="user-meta">
-          <span id="nav-user-name" class="user-name">—</span>
-          <span id="nav-user-role" class="role-badge">—</span>
-        </div>
-      </div>
-
-      <button type="button" class="btn" onclick="App.openChangePasswordModal()">
-        Đổi mật khẩu
-      </button>
-      <button type="button" class="btn btn-danger-soft" onclick="App.handleLogout()">
-        Đăng xuất
-      </button>
+<!-- Fixed Left Sidebar 264px (#0b4239) -->
+<aside class="sidebar" aria-label="Thanh điều hướng chính">
+  <div class="sidebar__head">
+    <div class="brand-logo" role="img" aria-label="Logo iLingGO Trà Cú"></div>
+    <div>
+      <div class="sidebar__brand-name">iLingGO Trà Cú</div>
+      <div id="sidebar-user-role" class="sidebar__brand-sub">Quản lý Điểm danh</div>
     </div>
   </div>
-</header>
+
+  <nav class="sidebar__nav">
+    <div>
+      <div class="sidebar__group-label">Tổng quan</div>
+      <div class="sidebar__list">
+        <button class="sidebar__link" data-page="overview" data-roles="ADMIN,TEACHER" onclick="App.showPage('overview')">
+          <i class="bi bi-grid-1x2-fill"></i>
+          <span>Tổng quan</span>
+        </button>
+      </div>
+    </div>
+
+    <div>
+      <div class="sidebar__group-label">Nghiệp vụ</div>
+      <div class="sidebar__list">
+        <button class="sidebar__link" data-page="attendance" data-roles="ADMIN,TEACHER" onclick="App.showPage('attendance')">
+          <i class="bi bi-calendar2-check-fill"></i>
+          <span>Điểm danh lớp</span>
+        </button>
+        <button class="sidebar__link" data-page="classes" data-roles="ADMIN,TEACHER" onclick="App.showPage('classes')">
+          <i class="bi bi-easel2-fill"></i>
+          <span>Lớp học</span>
+        </button>
+        <button class="sidebar__link" data-page="students" data-roles="ADMIN" onclick="App.showPage('students')">
+          <i class="bi bi-people-fill"></i>
+          <span>Học viên</span>
+        </button>
+      </div>
+    </div>
+
+    <div>
+      <div class="sidebar__group-label">Hệ thống</div>
+      <div class="sidebar__list">
+        <button class="sidebar__link" type="button" onclick="App.openChangePasswordModal()">
+          <i class="bi bi-shield-lock-fill"></i>
+          <span>Đổi mật khẩu</span>
+        </button>
+        <button class="sidebar__link" type="button" onclick="window.print()">
+          <i class="bi bi-printer-fill"></i>
+          <span>In trang hiện tại</span>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="sidebar__foot">
+    <div class="sidebar__security-card">
+      <i class="bi bi-shield-check"></i>
+      <div>
+        <strong style="color: #ffffff; font-size: 12px;">Kết nối an toàn</strong><br />
+        Đồng bộ trực tiếp với CSDL <code>DB_iLingGO_TraCu</code>.
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- Mobile Bottom Navigation Bar (<= 991.98px) -->
+<nav class="mobile-nav" aria-label="Điều hướng di động">
+  <div class="mobile-nav__inner">
+    <button class="mobile-nav__btn" data-page="overview" data-roles="ADMIN,TEACHER" onclick="App.showPage('overview')">
+      <i class="bi bi-grid-1x2"></i>
+      <span>Tổng quan</span>
+    </button>
+    <button class="mobile-nav__btn" data-page="attendance" data-roles="ADMIN,TEACHER" onclick="App.showPage('attendance')">
+      <i class="bi bi-calendar2-check"></i>
+      <span>Điểm danh</span>
+    </button>
+    <button class="mobile-nav__btn" data-page="classes" data-roles="ADMIN,TEACHER" onclick="App.showPage('classes')">
+      <i class="bi bi-easel2"></i>
+      <span>Lớp học</span>
+    </button>
+    <button class="mobile-nav__btn" data-page="students" data-roles="ADMIN" onclick="App.showPage('students')">
+      <i class="bi bi-people"></i>
+      <span>Học viên</span>
+    </button>
+    <button class="mobile-nav__btn" type="button" onclick="App.openChangePasswordModal()">
+      <i class="bi bi-person-gear"></i>
+      <span>Tài khoản</span>
+    </button>
+  </div>
+</nav>
 
 <!-- Hộp thoại Đổi mật khẩu -->
 <div id="modal-change-password" class="modal-backdrop hidden" onclick="App.handleBackdropClose(event)">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cp-title">
-    <div class="modal-header">
-      <h3 id="cp-title" class="modal-title">Đổi mật khẩu</h3>
-      <button type="button" class="btn btn-ghost" style="padding: 4px 10px;" onclick="App.closeChangePasswordModal()">✕</button>
-    </div>
-
-    <div id="cp-error" class="alert-error hidden" role="alert">
-      <span id="cp-error-text"></span>
+    <div class="modal-head">
+      <h3 id="cp-title" class="modal-title">Đổi mật khẩu tài khoản</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeChangePasswordModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
     </div>
 
     <form id="cp-form" onsubmit="App.handleChangePassword(event)">
-      <div class="form-group">
-        <label for="cp-old">Mật khẩu hiện tại</label>
-        <input id="cp-old" class="form-input" type="password" required />
-      </div>
-      <div class="form-group">
-        <label for="cp-new">Mật khẩu mới (tối thiểu 6 ký tự)</label>
-        <input id="cp-new" class="form-input" type="password" minlength="6" required />
-      </div>
-      <div class="form-group">
-        <label for="cp-confirm">Nhập lại mật khẩu mới</label>
-        <input id="cp-confirm" class="form-input" type="password" minlength="6" required />
+      <div class="modal-body">
+        <div id="cp-error" class="alert-error hidden" role="alert">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span id="cp-error-text"></span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="cp-old">Mật khẩu hiện tại</label>
+          <input id="cp-old" class="form-control" type="password" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="cp-new">Mật khẩu mới (tối thiểu 6 ký tự)</label>
+          <input id="cp-new" class="form-control" type="password" minlength="6" required />
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label class="form-label" for="cp-confirm">Nhập lại mật khẩu mới</label>
+          <input id="cp-confirm" class="form-control" type="password" minlength="6" required />
+        </div>
       </div>
 
-      <div class="modal-actions">
-        <button type="button" class="btn" onclick="App.closeChangePasswordModal()">Hủy</button>
-        <button id="cp-submit-btn" type="submit" class="btn btn-primary">Lưu mật khẩu</button>
+      <div class="modal-footer">
+        <button type="button" class="btn-hk-outline" onclick="App.closeChangePasswordModal()">Hủy</button>
+        <button id="cp-submit-btn" type="submit" class="btn-hk">Lưu mật khẩu</button>
       </div>
     </form>
   </div>

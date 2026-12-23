@@ -1,9 +1,68 @@
 <section id="page-students" class="page">
-  <div class="card">
-    <h2 style="margin-top: 0;">Quản lý học viên</h2>
-    <p class="muted">Dữ liệu đồng bộ trực tiếp với trang tính <code>STUDENTS</code>.</p>
-    <div id="students-content" class="status-box">
-      Sẵn sàng hiển thị, tìm kiếm và thêm mới học viên.
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Danh sách học viên</h1>
+        <p class="page-header__sub">
+          Dữ liệu đồng bộ trực tiếp từ trang tính <code>STUDENTS</code> trong <code>DB_iLingGO_TraCu</code>.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <button type="button" class="btn-hk-outline" onclick="App.loadStudents(true)">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Tải lại</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="toolbar-card no-print">
+      <div class="toolbar-group">
+        <div class="input-wrap" style="flex: 1; min-width: 210px;">
+          <i class="bi bi-search input-icon"></i>
+          <input
+            id="student-search"
+            type="text"
+            class="form-control has-icon"
+            placeholder="Tìm theo tên học viên, mã HV hoặc SĐT phụ huynh..."
+            oninput="App.renderStudentsTable()"
+          />
+        </div>
+        <select
+          id="student-class-filter"
+          class="form-select"
+          style="width: auto; min-width: 200px;"
+          onchange="App.renderStudentsTable()"
+        >
+          <option value="">Tất cả lớp học</option>
+        </select>
+      </div>
+      <span id="student-count-badge" class="badge-hk badge-hk--brand">0 học viên</span>
+    </div>
+
+    <div class="table-card">
+      <div class="hk-table-wrap hk-table-wrap--mobile-compact">
+        <table class="hk-table">
+          <thead>
+            <tr>
+              <th>Học viên</th>
+              <th>Lớp học</th>
+              <th class="hk-col-mobile-hide">Ngày sinh</th>
+              <th>SĐT Phụ huynh</th>
+              <th>Trạng thái</th>
+            </tr>
+          </thead>
+          <tbody id="students-tbody">
+            <tr>
+              <td colspan="5">
+                <div class="empty-state">
+                  <i class="bi bi-hourglass-split"></i>
+                  Đang tải danh sách học viên...
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </section>

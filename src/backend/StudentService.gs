@@ -2,8 +2,28 @@
  * Quản lý danh sách học viên (bảng STUDENTS).
  */
 
-function apiGetStudents(classId) {
-  let students = readTable_(APP_CONFIG.SHEETS.STUDENTS);
+function apiGetStudents(token, classId) {
+  const auth = requireAuth_(token);
+  if (!auth.ok) return auth;
+
+  const classes = readTable_(APP_CONFIG.SHEETS.CLASSES);
+  const classMap = {};
+  classes.forEach(function (c) {
+    classMap[String(c.ClassID)] = c.ClassName || c.ClassID;
+  });
+
+  let students = readTable_(APP_CONFIG.SHEETS.STUDENTS).map(function (s) {
+    return {
+      StudentID: s.StudentID,
+      FullName: s.FullName,
+      DOB: s.DOB || '',
+      ParentPhone: s.ParentPhone || '',
+      ClassID: s.ClassID || '',
+      ClassName: classMap[String(s.ClassID)] || s.ClassID || 'Chưa xếp lớp',
+      Status: s.Status || 'ACTIVE',
+    };
+  });
+
   if (classId) {
     students = students.filter(function (s) {
       return String(s.ClassID) === String(classId);
@@ -12,7 +32,10 @@ function apiGetStudents(classId) {
   return { ok: true, data: students };
 }
 
-function apiCreateStudent(payload) {
+function apiCreateStudent(token, payload) {
+  const auth = requireAuth_(token, [APP_CONFIG.ROLES.ADMIN]);
+  if (!auth.ok) return auth;
+
   if (!payload || !payload.FullName) {
     return { ok: false, error: 'Họ tên học viên không được để trống.' };
   }

@@ -1,0 +1,100 @@
+<section id="page-overview" class="page">
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Tổng quan chuyên cần</h1>
+        <p id="overview-subtitle" class="page-header__sub">
+          Theo dõi sĩ số và tình hình điểm danh hằng ngày tại trung tâm iLingGO Trà Cú.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <button type="button" class="btn-hk-outline" onclick="App.loadOverview()">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Làm mới</span>
+        </button>
+        <button type="button" class="btn-hk" onclick="App.showPage('attendance')">
+          <i class="bi bi-calendar2-check"></i>
+          <span>Điểm danh ngay</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 4 KPI Stat Cards (4 cột desktop -> 2x2 điện thoại) -->
+    <div class="stat-grid">
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--brand">
+          <i class="bi bi-people-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Tổng học viên</div>
+          <div id="kpi-students" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Đang theo học (ACTIVE)</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--info">
+          <i class="bi bi-easel2-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Lớp hoạt động</div>
+          <div id="kpi-classes" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Trong phạm vi quản lý</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--success">
+          <i class="bi bi-check-circle-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Có mặt hôm nay</div>
+          <div id="kpi-present" class="stat-card__value">—</div>
+          <div id="kpi-present-hint" class="stat-card__hint">Gồm đúng giờ & đi trễ</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--accent">
+          <i class="bi bi-exclamation-triangle-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Vắng hôm nay</div>
+          <div id="kpi-absent" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Vắng có phép & không phép</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lưới bất đối xứng 2 cột: 1.65fr (Biểu đồ) / 1fr (Tóm tắt lớp) -->
+    <div class="section-grid">
+      <div class="hk-card">
+        <div class="section-card__head">
+          <div>
+            <h2 class="section-card__title">Thống kê điểm danh theo lớp hôm nay</h2>
+            <p class="section-card__sub">Tỷ lệ Có mặt (#1E9482) so với Vắng (#F59E0B)</p>
+          </div>
+          <span id="overview-date-badge" class="badge-hk badge-hk--brand">—</span>
+        </div>
+        <div style="position: relative; height: 270px; width: 100%;">
+          <canvas id="overview-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="hk-card">
+        <div class="section-card__head">
+          <div>
+            <h2 class="section-card__title">Tóm tắt các lớp học</h2>
+            <p class="section-card__sub">Chạm vào lớp để mở nhanh bảng điểm danh</p>
+          </div>
+        </div>
+        <div id="overview-class-list" class="branch-list">
+          <div class="empty-state">
+            <i class="bi bi-hourglass-split"></i>
+            Đang tải dữ liệu từ DB_iLingGO_TraCu...
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

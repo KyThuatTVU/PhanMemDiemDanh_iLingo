@@ -3,43 +3,105 @@
   <head>
     <base target="_top" />
     <meta charset="UTF-8" />
-    <title>iLingGO Trà Cú - Điểm Danh Học Viên</title>
+    <title>iLingGO Trà Cú — Quản lý Điểm danh Học viên</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Quicksand:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css"
+    />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"
+    ></script>
     <?!= include('frontend/styles/BrandAssets'); ?>
+    <?!= include('frontend/styles/Tokens'); ?>
     <?!= include('frontend/styles/Styles'); ?>
   </head>
   <body>
-    <!-- Màn hình chờ kiểm tra phiên đăng nhập (chống nhấp nháy khi F5) -->
+    <!-- Màn hình khởi động kiểm tra phiên đăng nhập (chống nhấp nháy F5) -->
     <div id="screen-boot" class="boot-screen">
       <div class="boot-card">
-        <div class="brand-logo lg" role="img" aria-label="Logo iLingGO Trà Cú"></div>
-        <div class="spinner dark"></div>
-        <p class="boot-text">Đang tải hệ thống iLingGO Trà Cú...</p>
+        <div class="brand-logo brand-logo--lg" role="img" aria-label="Logo iLingGO Trà Cú"></div>
+        <div class="spinner spinner--teal"></div>
+        <p>Đang tải hệ thống iLingGO Trà Cú...</p>
       </div>
     </div>
 
-    <!-- Màn hình Đăng nhập độc lập (KHÔNG hiện thanh menu ứng dụng) -->
-    <div id="screen-login" class="auth-screen hidden">
+    <!-- Khuôn mẫu 2: Split-Screen Auth Shell 5fr / 7fr (KHÔNG lộ Sidebar/Topbar) -->
+    <div id="screen-login" class="hidden">
       <?!= include('frontend/pages/LoginPage'); ?>
     </div>
 
-    <!-- Khung ứng dụng chính (CHỈ hiện sau khi đăng nhập thành công) -->
+    <!-- Khuôn mẫu 1: Dashboard App Shell (CHỈ hiện sau khi đăng nhập) -->
     <div id="screen-app" class="app-shell hidden">
       <?!= include('frontend/components/Navbar'); ?>
 
-      <main class="container">
-        <?!= include('frontend/pages/AttendancePage'); ?>
-        <?!= include('frontend/pages/ClassesPage'); ?>
-        <?!= include('frontend/pages/StudentsPage'); ?>
-      </main>
+      <div class="app-main">
+        <!-- Sticky Frosted Topbar 72px (56px mobile) -->
+        <header class="topbar">
+          <div class="topbar__left">
+            <button
+              type="button"
+              class="topbar__toggle"
+              aria-label="Mở hoặc thu gọn thanh điều hướng"
+              onclick="App.toggleSidebar()"
+            >
+              <i class="bi bi-list"></i>
+            </button>
+            <div class="topbar__greeting">
+              <div id="topbar-hello" class="topbar__hello">Xin chào</div>
+              <div id="topbar-date" class="topbar__date">—</div>
+            </div>
+          </div>
+
+          <div class="topbar__right">
+            <div class="topbar-pill" title="Cơ sở đang vận hành">
+              <i class="bi bi-geo-alt-fill"></i>
+              <span>Cơ sở Trà Cú</span>
+            </div>
+
+            <button
+              type="button"
+              class="topbar-user"
+              title="Đổi mật khẩu tài khoản"
+              onclick="App.openChangePasswordModal()"
+            >
+              <span id="nav-user-avatar" class="hk-avatar">QT</span>
+              <span class="topbar-user__label" id="nav-user-name">—</span>
+            </button>
+
+            <button
+              type="button"
+              class="topbar-logout"
+              title="Đăng xuất khỏi hệ thống"
+              onclick="App.handleLogout()"
+            >
+              <i class="bi bi-box-arrow-right"></i>
+              <span class="topbar-logout__label">Đăng xuất</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Vùng nội dung chính căn giữa max-width: 1280px -->
+        <main class="app-content">
+          <?!= include('frontend/pages/OverviewPage'); ?>
+          <?!= include('frontend/pages/AttendancePage'); ?>
+          <?!= include('frontend/pages/ClassesPage'); ?>
+          <?!= include('frontend/pages/StudentsPage'); ?>
+        </main>
+
+        <footer class="app-footer">
+          Trung tâm Anh ngữ <strong>iLingGO Trà Cú</strong> • Hệ thống Quản lý Điểm danh Học viên
+        </footer>
+      </div>
     </div>
 
-    <!-- Thông báo nổi (Toast) -->
+    <!-- Smart Toast Notification -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
     <?!= include('frontend/scripts/Api'); ?>
