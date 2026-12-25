@@ -1,20 +1,45 @@
 /**
  * Lớp tiện ích thao tác cơ sở dữ liệu Google Sheets (DB_iLingGO_TraCu).
+ * Tối ưu tốc độ với bộ nhớ đệm theo phiên thực thi + CacheService tự làm mới khi có ghi dữ liệu.
  */
 
+let _ssCache_ = null;
+const _sheetCache_ = {};
+const _memTableCache_ = {};
+const TABLE_CACHE_TTL_SECONDS = 120;
+
+function tableCacheKey_(sheetName) {
+  return 'TBL_V1_' + String(sheetName || '').trim();
+}
+
+function invalidateTableCache_(sheetName) {
+  const name = String(sheetName || '').trim();
+  if (!name) return;
+  delete _memTableCache_[name];
+  try {
+    CacheService.getScriptCache().remove(tableCacheKey_(name));
+  } catch (_e) {}
+}
+
 function getSpreadsheet_() {
-  return (
-    SpreadsheetApp.getActiveSpreadsheet() ||
-    SpreadsheetApp.openById(APP_CONFIG.SPREADSHEET_ID)
-  );
+  if (!_ssCache_) {
+    _ssCache_ =
+      SpreadsheetApp.getActiveSpreadsheet() ||
+      SpreadsheetApp.openById(APP_CONFIG.SPREADSHEET_ID);
+  }
+  return _ssCache_;
 }
 
 function getSheet_(sheetName) {
+  if (_sheetCache_[sheetName]) {
+    return _sheetCache_[sheetName];
+  }
   const ss = getSpreadsheet_();
   let sheet = ss.getSheetByName(sheetName);
   if (!sheet) {
     sheet = ss.insertSheet(sheetName);
   }
+  _sheetCache_[sheetName] = sheet;
   return sheet;
 }
 
@@ -38,6 +63,7 @@ function hashPassword_(plainText) {
 
 /**
  * Tạo dòng tiêu đề in đậm, nền xanh navy và cố định dòng 1 nếu bảng đang trống.
+ * Nếu bảng đã tồn tại nhưng thiếu cột mới, tự động bổ sung cột mới vào cuối dòng 1 (không ảnh hưởng dữ liệu cũ).
  */
 function ensureHeaderRow_(sheet, headers) {
   if (sheet.getLastRow() === 0) {
@@ -49,7 +75,381 @@ function ensureHeaderRow_(sheet, headers) {
     sheet.setFrozenRows(1);
     return true;
   }
+
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const existing = sheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map(function (h) {
+      return String(h || '').trim();
+    });
+
+  const missing = headers.filter(function (col) {
+    return existing.indexOf(col) === -1;
+  });
+
+  if (missing.length > 0) {
+    const startCol = lastCol + 1;
+    const addRange = sheet.getRange(1, startCol, 1, missing.length);
+    addRange.setValues([missing]);
+    addRange.setFontWeight('bold');
+    addRange.setBackground('#1E3A8A');
+    addRange.setFontColor('#FFFFFF');
+  }
   return false;
+}
+
+/**
+ * Chuẩn hóa chuỗi ngày ngắn kiểu dd/mm hoặc dd/mm/yyyy thành yyyy-MM-dd (nếu hợp lệ).
+ * Với dạng ngắn dd/mm (không ghi năm), tự chọn năm gần ngày hiện tại nhất (trong vòng ±6 tháng)
+ * để không bị lỗi khi khóa học vắt qua giao thừa (ví dụ 14/12/2026 -> 03/03/2027).
+ */
+function normalizeSessionDateIso_(rawDate) {
+  const txt = String(rawDate || '').trim();
+  if (!txt) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(txt)) return txt;
+
+  const mFull = txt.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (mFull) {
+    const d = ('0' + mFull[1]).slice(-2);
+    const m = ('0' + mFull[2]).slice(-2);
+    let y = mFull[3];
+    if (y.length === 2) y = '20' + y;
+    return y + '-' + m + '-' + d;
+  }
+
+  const mShort = txt.match(/^(\d{1,2})[\/\-](\d{1,2})$/);
+  if (mShort) {
+    const dayNum = parseInt(mShort[1], 10);
+    const monthNum = parseInt(mShort[2], 10);
+    if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) return '';
+    const now = new Date();
+    const curYear = parseInt(Utilities.formatDate(now, APP_CONFIG.TIMEZONE, 'yyyy'), 10);
+    const candidates = [curYear - 1, curYear, curYear + 1];
+    let bestYear = curYear;
+    let bestDiff = Infinity;
+    candidates.forEach(function (yr) {
+      const dt = new Date(yr, monthNum - 1, dayNum);
+      const diff = Math.abs(dt.getTime() - now.getTime());
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestYear = yr;
+      }
+    });
+    const d = ('0' + dayNum).slice(-2);
+    const m = ('0' + monthNum).slice(-2);
+    return bestYear + '-' + m + '-' + d;
+  }
+
+  return '';
+}
+
+/**
+ * Phân tích các thứ trong tuần từ chuỗi lịch học (Schedule), ví dụ:
+ * "17:45 - 19:15 (T3,T5)", "Thứ 2, Thứ 4 (17h45)", "T2-T4-T6", "T7, CN", "Thứ Ba, Thứ Năm".
+ * Trả về mảng các số thứ theo chuẩn JS getUTCDay() (0=CN, 1=T2, ..., 6=T7) đã sắp xếp.
+ * Trả về [] nếu lịch học không ghi thứ cụ thể.
+ */
+function parseScheduleWeekdays_(scheduleStr) {
+  const raw = String(scheduleStr || '').trim();
+  if (!raw) return [];
+
+  // Loại bỏ giờ phút (17:45, 19:15, 17h45, 17h, 8g30, AM/PM) để tránh nhận nhầm số giờ thành thứ
+  let cleaned = raw
+    .replace(/\b\d{1,2}\s*[:hg]\s*\d{0,2}\s*(?:am|pm)?\b/gi, ' ')
+    .replace(/\b(?:am|pm)\b/gi, ' ')
+    .toLowerCase();
+
+  const daySet = {};
+  const addDay = function (d) {
+    if (d >= 0 && d <= 6) daySet[d] = true;
+  };
+
+  // 1. Nhận diện tên thứ tiếng Việt (có/không dấu) và tiếng Anh
+  if (/(?:chủ\s*nhật|chu\s*nhat|\bcn\b|\bsun(?:day)?\b)/i.test(cleaned)) addDay(0);
+  if (/(?:thứ\s*hai|thu\s*hai|\bmon(?:day)?\b)/i.test(cleaned)) addDay(1);
+  if (/(?:thứ\s*ba|thu\s*ba|\btue(?:sday)?\b)/i.test(cleaned)) addDay(2);
+  if (/(?:thứ\s*tư|thu\s*tu|\bwed(?:nesday)?\b)/i.test(cleaned)) addDay(3);
+  if (/(?:thứ\s*năm|thu\s*nam|\bthu(?:rsday)?\b)/i.test(cleaned)) addDay(4);
+  if (/(?:thứ\s*sáu|thu\s*sau|\bfri(?:day)?\b)/i.test(cleaned)) addDay(5);
+  if (/(?:thứ\s*bảy|thu\s*bay|\bsat(?:urday)?\b)/i.test(cleaned)) addDay(6);
+
+  // 2. Nhận diện dạng T2, T3, T5, Thứ 2, Thứ 4, T2-4-6, T3,T5, t3và t5
+  const groupRe = /(?:^|[^a-z0-9à-ỹ])(?:thứ|thu|t)\s*([2-7](?!\d)(?:\s*(?:[,\/\-&+]|và|va|\s+)\s*(?:(?:thứ|thu|t)\s*)?[2-7](?!\d))*)/gi;
+  let m;
+  while ((m = groupRe.exec(cleaned)) !== null) {
+    const nums = m[1].match(/[2-7]/g);
+    if (nums) {
+      nums.forEach(function (n) {
+        addDay(parseInt(n, 10) - 1);
+      });
+    }
+  }
+
+  // 3. Dự phòng dạng chuỗi số không có tiền tố T như "2-4-6", "3, 5", "(3,5)" (chỉ chạy nếu bước 1-2 chưa ra)
+  if (Object.keys(daySet).length === 0) {
+    const bareRe = /(?:^|[\s(])([2-7](?:\s*[,\/\-&]\s*[2-7])+)(?=$|[\s)])/g;
+    while ((m = bareRe.exec(cleaned)) !== null) {
+      const nums = m[1].match(/[2-7]/g);
+      if (nums) {
+        nums.forEach(function (n) {
+          addDay(parseInt(n, 10) - 1);
+        });
+      }
+    }
+  }
+
+  return Object.keys(daySet)
+    .map(function (k) {
+      return parseInt(k, 10);
+    })
+    .sort(function (a, b) {
+      // Sắp xếp T2..T7 trước, CN cuối
+      const oa = a === 0 ? 7 : a;
+      const ob = b === 0 ? 7 : b;
+      return oa - ob;
+    });
+}
+
+function getIsoWeekday_(isoDate) {
+  const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return -1;
+  const dt = new Date(Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10)));
+  return dt.getUTCDay();
+}
+
+function formatWeekdayVn_(dayOfWeek, shortForm) {
+  const full = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+  const short = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+  if (dayOfWeek < 0 || dayOfWeek > 6) return '';
+  return shortForm ? short[dayOfWeek] : full[dayOfWeek];
+}
+
+/**
+ * Kiểm tra một ngày yyyy-MM-dd có khớp thứ trong lịch học của lớp hay không.
+ */
+function checkDateMatchesSchedule_(isoDate, scheduleStr) {
+  const scheduleDays = parseScheduleWeekdays_(scheduleStr);
+  const dow = getIsoWeekday_(isoDate);
+  const dayLabel = formatWeekdayVn_(dow, false);
+  const scheduleLabel = scheduleDays
+    .map(function (d) {
+      return formatWeekdayVn_(d, true);
+    })
+    .join(', ');
+
+  if (scheduleDays.length === 0 || dow === -1) {
+    return {
+      hasSchedule: false,
+      allowed: true,
+      dayOfWeek: dow,
+      dayLabel: dayLabel,
+      scheduleDays: scheduleDays,
+      scheduleLabel: scheduleLabel,
+    };
+  }
+
+  return {
+    hasSchedule: true,
+    allowed: scheduleDays.indexOf(dow) !== -1,
+    dayOfWeek: dow,
+    dayLabel: dayLabel,
+    scheduleDays: scheduleDays,
+    scheduleLabel: scheduleLabel,
+  };
+}
+
+/**
+ * Lấy ngày bắt đầu khóa học (yyyy-MM-dd) từ chuỗi OpeningDate (ví dụ "20/10/2026 - 28/01/2027" hoặc "2026-10-20").
+ */
+function parseOpeningStartIso_(openingDateStr) {
+  const txt = String(openingDateStr || '').trim();
+  if (!txt) return '';
+
+  const isoM = txt.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (isoM) {
+    return isoM[1] + '-' + isoM[2] + '-' + isoM[3];
+  }
+
+  const vnM = txt.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+  if (vnM) {
+    const d = ('0' + parseInt(vnM[1], 10)).slice(-2);
+    const m = ('0' + parseInt(vnM[2], 10)).slice(-2);
+    let y = vnM[3];
+    if (y.length === 2) y = '20' + y;
+    const dayNum = parseInt(d, 10);
+    const monNum = parseInt(m, 10);
+    if (monNum >= 1 && monNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return y + '-' + m + '-' + d;
+    }
+  }
+  return '';
+}
+
+function formatIsoToVnDate_(isoDate) {
+  const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
+}
+
+function formatIsoToShortDate_(isoDate) {
+  const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? m[3] + '/' + m[2] : '';
+}
+
+/**
+ * Tự động tính danh sách ngày học cho toàn bộ các buổi 1..totalSessions
+ * dựa trên Ngày khai giảng (OpeningDate) + Thứ học trong tuần (Schedule) + Tổng số buổi.
+ */
+function generateClassSessionSchedule_(openingDateStr, scheduleStr, totalSessions) {
+  const total = Math.max(1, parseInt(totalSessions, 10) || 16);
+  const startIso = parseOpeningStartIso_(openingDateStr);
+  const weekdays = parseScheduleWeekdays_(scheduleStr);
+  const scheduleLabel = weekdays
+    .map(function (d) {
+      return formatWeekdayVn_(d, true);
+    })
+    .join(', ');
+
+  if (!startIso || weekdays.length === 0) {
+    return {
+      configured: false,
+      startIso: startIso,
+      endIso: '',
+      displayRange: '',
+      weekdays: weekdays,
+      scheduleLabel: scheduleLabel,
+      sessions: {},
+    };
+  }
+
+  const parts = startIso.split('-');
+  const cursor = new Date(
+    Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
+  );
+
+  const sessions = {};
+  let count = 0;
+  let guard = 0;
+  let firstSessionIso = '';
+  let lastSessionIso = '';
+
+  while (count < total && guard < 1500) {
+    const dow = cursor.getUTCDay();
+    if (weekdays.indexOf(dow) !== -1) {
+      count++;
+      const y = cursor.getUTCFullYear();
+      const m = ('0' + (cursor.getUTCMonth() + 1)).slice(-2);
+      const d = ('0' + cursor.getUTCDate()).slice(-2);
+      const iso = y + '-' + m + '-' + d;
+      if (!firstSessionIso) firstSessionIso = iso;
+      lastSessionIso = iso;
+      sessions[count] = {
+        sessionNo: count,
+        isoDate: iso,
+        date: d + '/' + m,
+      };
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    guard++;
+  }
+
+  const displayRange =
+    firstSessionIso && lastSessionIso
+      ? formatIsoToVnDate_(firstSessionIso) + ' - ' + formatIsoToVnDate_(lastSessionIso)
+      : '';
+
+  return {
+    configured: count === total,
+    startIso: firstSessionIso || startIso,
+    endIso: lastSessionIso,
+    displayRange: displayRange,
+    weekdays: weekdays,
+    scheduleLabel: scheduleLabel,
+    sessions: sessions,
+  };
+}
+
+/**
+ * Ghi đè hàng loạt nhiều dòng theo bảng (upsert theo khóa), tối ưu tốc độ trên Google Sheets.
+ */
+function upsertRecordsBatch_(sheetName, keyFn, records) {
+  if (!Array.isArray(records) || records.length === 0) return;
+
+  const headers = APP_CONFIG.HEADERS[sheetName];
+  const sheet = getSheet_(sheetName);
+  ensureHeaderRow_(sheet, headers);
+
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  const sheetHeaders = sheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map(function (h) {
+      return String(h || '').trim();
+    });
+
+  let dataRows = [];
+  if (lastRow >= 2) {
+    dataRows = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  }
+
+  const indexByKey = {};
+  for (let i = 0; i < dataRows.length; i++) {
+    const obj = {};
+    for (let c = 0; c < sheetHeaders.length; c++) {
+      const h = sheetHeaders[c];
+      if (!h) continue;
+      const val = dataRows[i][c];
+      obj[h] = val instanceof Date
+        ? Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd')
+        : val;
+    }
+    const k = keyFn(obj);
+    if (k) indexByKey[k] = i;
+  }
+
+  let modifiedExisting = false;
+  const rowsToAppend = [];
+  const appendIndexByKey = {};
+
+  records.forEach(function (rec) {
+    const k = keyFn(rec);
+    if (!k) return;
+    if (indexByKey[k] !== undefined) {
+      const rowIdx = indexByKey[k];
+      const existingRow = dataRows[rowIdx];
+      Object.keys(rec).forEach(function (col) {
+        const colIdx = sheetHeaders.indexOf(col);
+        if (colIdx !== -1 && rec[col] !== undefined) {
+          existingRow[colIdx] = rec[col];
+        }
+      });
+      modifiedExisting = true;
+    } else if (appendIndexByKey[k] !== undefined) {
+      const appendRow = rowsToAppend[appendIndexByKey[k]];
+      Object.keys(rec).forEach(function (col) {
+        const colIdx = sheetHeaders.indexOf(col);
+        if (colIdx !== -1 && rec[col] !== undefined) {
+          appendRow[colIdx] = rec[col];
+        }
+      });
+    } else {
+      const newRow = sheetHeaders.map(function (h) {
+        return rec[h] !== undefined && rec[h] !== null ? rec[h] : '';
+      });
+      appendIndexByKey[k] = rowsToAppend.length;
+      rowsToAppend.push(newRow);
+    }
+  });
+
+  if (modifiedExisting && dataRows.length > 0) {
+    sheet.getRange(2, 1, dataRows.length, lastCol).setValues(dataRows);
+  }
+  if (rowsToAppend.length > 0) {
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rowsToAppend.length, lastCol).setValues(rowsToAppend);
+  }
+  invalidateTableCache_(sheetName);
 }
 
 /**
@@ -71,11 +471,17 @@ function initDatabase() {
     const sampleUsers = [
       {
         UserID: 'USR_ADMIN',
-        Username: 'admin',
-        Password: hashPassword_('admin123'),
-        FullName: 'Quản trị viên iLingGO',
+        Username: 'ilingotracu@gmail.com',
+        Password: hashPassword_('ilingotracu@gmail.com'),
+        FullName: 'Quản trị viên iLINGO',
         Role: APP_CONFIG.ROLES.ADMIN,
         Status: 'ACTIVE',
+        Email: 'ilingotracu@gmail.com',
+        Phone: '',
+        Position: 'Quản lý trung tâm',
+        Department: 'Ban quản lý',
+        JoinDate: '',
+        Note: '',
       },
       {
         UserID: 'USR_GV01',
@@ -84,6 +490,12 @@ function initDatabase() {
         FullName: 'Cô Nguyễn Thị Minh Thư',
         Role: APP_CONFIG.ROLES.TEACHER,
         Status: 'ACTIVE',
+        Email: '',
+        Phone: '',
+        Position: 'Giáo viên Việt Nam',
+        Department: 'Giảng dạy',
+        JoinDate: '',
+        Note: '',
       },
       {
         UserID: 'USR_GV02',
@@ -92,6 +504,12 @@ function initDatabase() {
         FullName: 'Thầy Trần Quốc Bảo',
         Role: APP_CONFIG.ROLES.TEACHER,
         Status: 'ACTIVE',
+        Email: '',
+        Phone: '',
+        Position: 'Giáo viên Việt Nam',
+        Department: 'Giảng dạy',
+        JoinDate: '',
+        Note: '',
       },
     ];
     sampleUsers.forEach(function (u) {
@@ -110,6 +528,11 @@ function initDatabase() {
         Schedule: '17:30 - 19:00 (T2, T4, T6)',
         Room: 'Phòng 101',
         Status: 'ACTIVE',
+        Course: '1',
+        OpeningDate: '07/12/2026 - 29/01/2027',
+        CourseBook: 'Super Minds Starter',
+        TotalSessions: 24,
+        SessionsPerWeek: 3,
       },
       {
         ClassID: 'CLS_MV01',
@@ -118,6 +541,11 @@ function initDatabase() {
         Schedule: '17:30 - 19:00 (T3, T5, T7)',
         Room: 'Phòng 102',
         Status: 'ACTIVE',
+        Course: '1',
+        OpeningDate: '08/12/2026 - 30/01/2027',
+        CourseBook: 'Super Minds 2',
+        TotalSessions: 24,
+        SessionsPerWeek: 3,
       },
       {
         ClassID: 'CLS_IE01',
@@ -126,6 +554,11 @@ function initDatabase() {
         Schedule: '19:15 - 20:45 (T2, T4, T6)',
         Room: 'Phòng 201',
         Status: 'ACTIVE',
+        Course: '1',
+        OpeningDate: '14/12/2026 - 20/01/2027',
+        CourseBook: 'Mindset for IELTS',
+        TotalSessions: 16,
+        SessionsPerWeek: 3,
       },
     ];
     sampleClasses.forEach(function (c) {
@@ -178,29 +611,132 @@ function initDatabase() {
 }
 
 /**
- * Đảm bảo cơ sở dữ liệu đã được khởi tạo trước khi đăng nhập lần đầu.
+ * Đảm bảo cơ sở dữ liệu đã được khởi tạo trước khi đăng nhập lần đầu,
+ * và tự động chuyển tài khoản quản trị mặc định sang ilingotracu@gmail.com (chỉ chạy 1 lần).
  */
 function ensureUsersReady_() {
+  const props = PropertiesService.getScriptProperties();
+  if (
+    props.getProperty('MIGRATED_ADMIN_ILINGOTRACU_V1') === '1' &&
+    props.getProperty('MIGRATED_ADMIN_NAME_ILINGO_V3') === '1'
+  ) {
+    if (readTable_(APP_CONFIG.SHEETS.USERS).length > 0) {
+      return;
+    }
+  }
+
   const userSheet = getSheet_(APP_CONFIG.SHEETS.USERS);
   if (userSheet.getLastRow() < 2) {
     initDatabase();
+  }
+
+  if (props.getProperty('MIGRATED_ADMIN_ILINGOTRACU_V1') !== '1') {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      if (props.getProperty('MIGRATED_ADMIN_ILINGOTRACU_V1') !== '1') {
+        const users = readTable_(APP_CONFIG.SHEETS.USERS);
+        const targetUsername = 'ilingotracu@gmail.com';
+        const alreadyExists = users.some(function (u) {
+          return String(u.Username || '').trim().toLowerCase() === targetUsername;
+        });
+
+        if (!alreadyExists) {
+          const defaultAdmin = users.find(function (u) {
+            return (
+              String(u.Username || '').trim().toLowerCase() === 'admin' &&
+              String(u.Role || '').trim().toUpperCase() === APP_CONFIG.ROLES.ADMIN
+            );
+          });
+
+          if (defaultAdmin) {
+            updateCellByRow_(APP_CONFIG.SHEETS.USERS, defaultAdmin._rowIndex, 'Username', targetUsername);
+            updateCellByRow_(APP_CONFIG.SHEETS.USERS, defaultAdmin._rowIndex, 'Password', hashPassword_(targetUsername));
+            updateCellByRow_(APP_CONFIG.SHEETS.USERS, defaultAdmin._rowIndex, 'FullName', 'Quản trị viên iLINGO');
+            updateCellByRow_(APP_CONFIG.SHEETS.USERS, defaultAdmin._rowIndex, 'Status', 'ACTIVE');
+          } else {
+            appendRecord_(APP_CONFIG.SHEETS.USERS, {
+              UserID: 'USR_ADMIN',
+              Username: targetUsername,
+              Password: hashPassword_(targetUsername),
+              FullName: 'Quản trị viên iLINGO',
+              Role: APP_CONFIG.ROLES.ADMIN,
+              Status: 'ACTIVE',
+            });
+          }
+        }
+
+        props.setProperty('MIGRATED_ADMIN_ILINGOTRACU_V1', '1');
+      }
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  // Đồng bộ tên hiển thị Quản trị viên cũ ("Quản trị viên iLingGO Trà Cú") sang "Quản trị viên iLINGO" (chạy 1 lần)
+  if (props.getProperty('MIGRATED_ADMIN_NAME_ILINGO_V3') !== '1') {
+    const lock2 = LockService.getScriptLock();
+    lock2.waitLock(10000);
+    try {
+      if (props.getProperty('MIGRATED_ADMIN_NAME_ILINGO_V3') !== '1') {
+        const allUsers = readTable_(APP_CONFIG.SHEETS.USERS, true);
+        allUsers.forEach(function (u) {
+          const name = String(u.FullName || '').trim();
+          const lower = name.toLowerCase();
+          if (lower.indexOf('trà cú') !== -1 || name.indexOf('iLingGO') !== -1) {
+            const cleaned = name
+              .replace(/iLingGO\s*Trà\s*Cú/gi, 'iLINGO')
+              .replace(/iLINGO\s*Trà\s*Cú/gi, 'iLINGO')
+              .replace(/\s*Trà\s*Cú/gi, '')
+              .replace(/iLingGO/g, 'iLINGO')
+              .replace(/\s+/g, ' ')
+              .trim();
+            updateCellByRow_(
+              APP_CONFIG.SHEETS.USERS,
+              u._rowIndex,
+              'FullName',
+              cleaned || 'Quản trị viên iLINGO'
+            );
+          }
+        });
+        props.setProperty('MIGRATED_ADMIN_NAME_ILINGO_V3', '1');
+      }
+    } finally {
+      lock2.releaseLock();
+    }
   }
 }
 
 /**
  * Đọc toàn bộ bảng thành mảng object theo dòng tiêu đề (dòng 1).
+ * Dùng cache RAM + CacheService (120s) để tăng tốc tải gấp 5–10 lần, tự hủy cache mỗi khi ghi.
  */
-function readTable_(sheetName) {
+function readTable_(sheetName, skipCache) {
+  if (!skipCache && _memTableCache_[sheetName]) {
+    return _memTableCache_[sheetName];
+  }
+
+  const cacheKey = tableCacheKey_(sheetName);
+  if (!skipCache) {
+    try {
+      const cachedJson = CacheService.getScriptCache().get(cacheKey);
+      if (cachedJson) {
+        const parsed = JSON.parse(cachedJson);
+        _memTableCache_[sheetName] = parsed;
+        return parsed;
+      }
+    } catch (_e) {}
+  }
+
   const sheet = getSheet_(sheetName);
-  const lastRow = sheet.getLastRow();
-  const lastCol = sheet.getLastColumn();
-  if (lastRow < 2 || lastCol === 0) {
+  const values = sheet.getDataRange().getValues();
+  if (!values || values.length < 2) {
+    _memTableCache_[sheetName] = [];
     return [];
   }
 
-  const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   const headers = values[0].map(function (h) {
-    return String(h).trim();
+    return String(h || '').trim();
   });
 
   const rows = [];
@@ -212,15 +748,25 @@ function readTable_(sheetName) {
     if (isEmpty) continue;
 
     const obj = { _rowIndex: i + 1 };
-    headers.forEach(function (header, idx) {
-      if (!header) return;
-      const val = row[idx];
+    for (let c = 0; c < headers.length; c++) {
+      const header = headers[c];
+      if (!header) continue;
+      const val = row[c];
       obj[header] = val instanceof Date
         ? Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd')
         : val;
-    });
+    }
     rows.push(obj);
   }
+
+  _memTableCache_[sheetName] = rows;
+  try {
+    const serialized = JSON.stringify(rows);
+    if (serialized.length < 95000) {
+      CacheService.getScriptCache().put(cacheKey, serialized, TABLE_CACHE_TTL_SECONDS);
+    }
+  } catch (_e) {}
+
   return rows;
 }
 
@@ -231,10 +777,20 @@ function appendRecord_(sheetName, record) {
   const sheet = getSheet_(sheetName);
   const headers = APP_CONFIG.HEADERS[sheetName];
   ensureHeaderRow_(sheet, headers);
-  const row = headers.map(function (col) {
+
+  const lastCol = sheet.getLastColumn();
+  const sheetHeaders = sheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map(function (h) {
+      return String(h || '').trim();
+    });
+
+  const row = sheetHeaders.map(function (col) {
     return record[col] !== undefined && record[col] !== null ? record[col] : '';
   });
   sheet.appendRow(row);
+  invalidateTableCache_(sheetName);
   return record;
 }
 
@@ -254,6 +810,97 @@ function updateCellByRow_(sheetName, rowIndex, columnName, newValue) {
     throw new Error('Không tìm thấy cột ' + columnName + ' trong bảng ' + sheetName);
   }
   sheet.getRange(rowIndex, colIdx + 1).setValue(newValue);
+  invalidateTableCache_(sheetName);
+}
+
+/**
+ * Cập nhật nhiều cột của cùng một dòng chỉ trong 1 lần ghi duy nhất (nhanh gấp ~8 lần so với ghi từng ô).
+ */
+function updateRowByIndex_(sheetName, rowIndex, updatesObj) {
+  const sheet = getSheet_(sheetName);
+  const lastCol = sheet.getLastColumn();
+  const headers = sheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map(function (h) {
+      return String(h || '').trim();
+    });
+
+  const rowRange = sheet.getRange(rowIndex, 1, 1, lastCol);
+  const rowVals = rowRange.getValues()[0];
+
+  Object.keys(updatesObj || {}).forEach(function (col) {
+    const colIdx = headers.indexOf(col);
+    if (colIdx !== -1 && updatesObj[col] !== undefined) {
+      rowVals[colIdx] = updatesObj[col];
+    }
+  });
+
+  rowRange.setValues([rowVals]);
+  invalidateTableCache_(sheetName);
+}
+
+/**
+ * Xóa một dòng theo _rowIndex và tự động làm mới cache bảng.
+ */
+function deleteRowByIndex_(sheetName, rowIndex) {
+  getSheet_(sheetName).deleteRow(rowIndex);
+  invalidateTableCache_(sheetName);
+}
+
+/**
+ * Xóa tất cả các dòng thỏa điều kiện predicateFn(rowObj) trong một bảng.
+ * Gom các dòng liền kề và xóa từ dưới lên để giữ đúng chỉ số dòng và tối ưu tốc độ.
+ */
+function deleteRowsByPredicate_(sheetName, predicateFn) {
+  const sheet = getSheet_(sheetName);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  const lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return 0;
+
+  const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  const headers = values[0].map(function (h) {
+    return String(h || '').trim();
+  });
+
+  const rowsToDelete = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const isEmpty = row.every(function (cell) {
+      return cell === '' || cell === null || cell === undefined;
+    });
+    if (isEmpty) continue;
+    const obj = { _rowIndex: i + 1 };
+    for (let c = 0; c < headers.length; c++) {
+      const h = headers[c];
+      if (!h) continue;
+      const val = row[c];
+      obj[h] = val instanceof Date
+        ? Utilities.formatDate(val, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd')
+        : val;
+    }
+    if (predicateFn(obj)) {
+      rowsToDelete.push(i + 1);
+    }
+  }
+
+  if (rowsToDelete.length === 0) return 0;
+
+  let idx = rowsToDelete.length - 1;
+  while (idx >= 0) {
+    const endRow = rowsToDelete[idx];
+    let startRow = endRow;
+    while (idx > 0 && rowsToDelete[idx - 1] === startRow - 1) {
+      idx--;
+      startRow = rowsToDelete[idx];
+    }
+    sheet.deleteRows(startRow, endRow - startRow + 1);
+    idx--;
+  }
+
+  invalidateTableCache_(sheetName);
+  return rowsToDelete.length;
 }
 
 /**

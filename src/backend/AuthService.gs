@@ -78,10 +78,7 @@ function apiLogin(username, password) {
     }
 
     ensureUsersReady_();
-    const users = readTable_(APP_CONFIG.SHEETS.USERS);
-    const found = users.find(function (item) {
-      return String(item.Username || '').trim().toLowerCase() === u.toLowerCase();
-    });
+    const found = findUserByIdentifier_(u);
 
     if (!found || !verifyPassword_(p, found.Password)) {
       return { ok: false, error: 'Tên đăng nhập hoặc mật khẩu không đúng.' };
@@ -89,13 +86,22 @@ function apiLogin(username, password) {
 
     const status = String(found.Status || 'ACTIVE').trim().toUpperCase();
     if (status !== 'ACTIVE') {
-      return { ok: false, error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ quản trị viên.' };
+      return { ok: false, error: 'Tài khoản này đang tạm nghỉ hoặc bị khóa. Vui lòng liên hệ quản lý trung tâm.' };
     }
 
     const session = createSession_(found);
+    let workspace = null;
+    try {
+      workspace = buildWorkspaceData_(session.user);
+    } catch (_e) {}
+
     return {
       ok: true,
-      data: session,
+      data: {
+        token: session.token,
+        user: session.user,
+        workspace: workspace,
+      },
     };
   } catch (err) {
     return {
@@ -158,4 +164,158 @@ function apiChangePassword(token, oldPassword, newPassword) {
     hashPassword_(newP)
   );
   return { ok: true, data: { message: 'Đổi mật khẩu thành công!' } };
+}
+
+function findUserByIdentifier_(identifier) {
+  const id = String(identifier || '').trim().toLowerCase();
+  if (!id) return null;
+  const users = readTable_(APP_CONFIG.SHEETS.USERS);
+  return (
+    users.find(function (u) {
+      const uname = String(u.Username || '').trim().toLowerCase();
+      const email = String(u.Email || '').trim().toLowerCase();
+      return uname === id || (email && email === id);
+    }) || null
+  );
+}
+
+/**
+ * Gửi yêu cầu cấp lại mật khẩu tới Quản lý trung tâm:
+ * - Lưu thông báo vào bảng RESET_REQUESTS để Quản lý thấy ngay trong phần mềm (kèm nút Đặt lại MK).
+ * - Đồng thời gửi email thông báo tới email của các Quản lý đang hoạt động (nếu đã cấp quyền gửi thư).
+ */
+function apiSubmitPasswordResetRequest(identifier, contactNote) {
+  try {
+    const id = String(identifier || '').trim();
+    const note = String(contactNote || '').trim();
+    if (!id) {
+      return { ok: false, error: 'Vui lòng nhập tên đăng nhập hoặc họ tên của bạn.' };
+    }
+
+    ensureUsersReady_();
+    const users = readTable_(APP_CONFIG.SHEETS.USERS);
+    const idLower = id.toLowerCase();
+
+    const matched = users.find(function (u) {
+      const uname = String(u.Username || '').trim().toLowerCase();
+      const email = String(u.Email || '').trim().toLowerCase();
+      const fname = String(u.FullName || '').trim().toLowerCase();
+      return uname === idLower || (email && email === idLower) || fname === idLower;
+    });
+
+    if (!matched) {
+      return {
+        ok: false,
+        error: 'Không tìm thấy tài khoản phù hợp. Vui lòng kiểm tra lại tên đăng nhập hoặc báo trực tiếp quản lý trung tâm.',
+      };
+    }
+
+    const status = String(matched.Status || 'ACTIVE').trim().toUpperCase();
+    if (status !== 'ACTIVE') {
+      return {
+        ok: false,
+        error: 'Tài khoản này hiện đang tạm nghỉ hoặc bị khóa. Vui lòng liên hệ trực tiếp quản lý trung tâm.',
+      };
+    }
+
+    const cache = CacheService.getScriptCache();
+    const cdKey = 'RESET_REQ_CD_' + String(matched.UserID);
+    if (cache.get(cdKey)) {
+      return {
+        ok: false,
+        error: 'Yêu cầu của bạn vừa được gửi rồi. Vui lòng chờ quản lý trung tâm xử lý nhé.',
+      };
+    }
+
+    const nowStr = Utilities.formatDate(
+      new Date(),
+      APP_CONFIG.TIMEZONE,
+      'dd/MM/yyyy HH:mm'
+    );
+
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      const sheet = getSheet_(APP_CONFIG.SHEETS.RESET_REQUESTS);
+      ensureHeaderRow_(sheet, APP_CONFIG.HEADERS.RESET_REQUESTS);
+
+      appendRecord_(APP_CONFIG.SHEETS.RESET_REQUESTS, {
+        RequestID: generateId_('REQ'),
+        UserID: String(matched.UserID),
+        Username: String(matched.Username),
+        FullName: String(matched.FullName || matched.Username),
+        ContactNote: note,
+        Status: 'PENDING',
+        RequestedAt: nowStr,
+        ResolvedBy: '',
+        ResolvedAt: '',
+      });
+    } finally {
+      lock.releaseLock();
+    }
+
+    cache.put(cdKey, '1', 60);
+
+    // Tự động gửi email thông báo tới Quản lý trung tâm (nếu đã cấp quyền gửi thư, không chặn luồng chính nếu chưa cấp)
+    let emailSent = false;
+    try {
+      const adminEmails = [];
+      users.forEach(function (u) {
+        if (
+          String(u.Role || '').toUpperCase() === APP_CONFIG.ROLES.ADMIN &&
+          String(u.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+        ) {
+          let em = String(u.Email || '').trim();
+          if (!em && String(u.Username || '').indexOf('@') !== -1) {
+            em = String(u.Username || '').trim();
+          }
+          if (em && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) && adminEmails.indexOf(em) === -1) {
+            adminEmails.push(em);
+          }
+        }
+      });
+
+      if (adminEmails.length > 0) {
+        const subject = '[Trung tâm Ngoại ngữ iLINGO] Yêu cầu cấp lại mật khẩu - ' + (matched.FullName || matched.Username);
+        const htmlBody =
+          '<div style="font-family: Arial, sans-serif; max-width: 520px; color: #172d27;">' +
+          '<h3 style="color: #0b4239; margin-bottom: 4px;">Trung tâm Ngoại ngữ iLINGO</h3>' +
+          '<div style="font-size: 12px; font-style: italic; color: #d97706; margin-bottom: 12px;">For A Better Future</div>' +
+          '<p>Nhân viên <strong>' + (matched.FullName || matched.Username) + '</strong> (tài khoản: <code>' + matched.Username + '</code>) vừa gửi yêu cầu cấp lại mật khẩu lúc <strong>' + nowStr + '</strong>.</p>' +
+          (note ? '<p><strong>Lời nhắn / SĐT liên hệ:</strong> ' + note + '</p>' : '') +
+          '<p style="font-size: 13px; color: #5b6e68;">Vui lòng mở phần mềm Điểm danh Trung tâm Ngoại ngữ iLINGO → mục <strong>Nhân viên &amp; Tài khoản</strong> để đặt lại mật khẩu và gửi lại cho nhân viên.</p>' +
+          '</div>';
+
+        MailApp.sendEmail({
+          to: adminEmails.join(','),
+          subject: subject,
+          htmlBody: htmlBody,
+        });
+        emailSent = true;
+      }
+    } catch (_mailErr) {
+      // Vẫn giữ thông báo trong phần mềm hoạt động bình thường dù chưa cấp quyền MailApp
+    }
+
+    return {
+      ok: true,
+      data: {
+        fullName: String(matched.FullName || matched.Username),
+        emailSent: emailSent,
+        requestedAt: nowStr,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'Không gửi được yêu cầu (' + err.message + '). Vui lòng nhắn trực tiếp quản lý trung tâm.',
+    };
+  }
+}
+
+/**
+ * Chạy hàm này 1 lần trong Google Apps Script Editor để bật gửi email thông báo tới Quản lý (không bắt buộc vì trong phần mềm vẫn có thông báo sẵn).
+ */
+function authorizeMailPermission() {
+  return { ok: true, remainingDailyQuota: MailApp.getRemainingDailyQuota() };
 }

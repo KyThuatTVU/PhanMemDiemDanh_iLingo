@@ -3,11 +3,11 @@
 
 <!-- Fixed Left Sidebar 264px (#0b4239) -->
 <aside class="sidebar" aria-label="Thanh điều hướng chính">
-  <div class="sidebar__head">
-    <div class="brand-logo" role="img" aria-label="Logo iLingGO Trà Cú"></div>
+  <div class="sidebar__head" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+    <div class="brand-logo" role="img" aria-label="Logo Trung tâm Ngoại ngữ iLINGO"></div>
     <div>
-      <div class="sidebar__brand-name">iLingGO Trà Cú</div>
-      <div id="sidebar-user-role" class="sidebar__brand-sub">Quản lý Điểm danh</div>
+      <div class="sidebar__brand-name">Trung tâm Ngoại ngữ iLINGO</div>
+      <div class="sidebar__brand-sub"><em>For A Better Future</em> • <span id="sidebar-user-role">Quản lý</span></div>
     </div>
   </div>
 
@@ -23,7 +23,7 @@
     </div>
 
     <div>
-      <div class="sidebar__group-label">Nghiệp vụ</div>
+      <div class="sidebar__group-label">Quản lý lớp</div>
       <div class="sidebar__list">
         <button class="sidebar__link" data-page="attendance" data-roles="ADMIN,TEACHER" onclick="App.showPage('attendance')">
           <i class="bi bi-calendar2-check-fill"></i>
@@ -41,19 +41,16 @@
     </div>
 
     <div>
-      <div class="sidebar__group-label">Quản trị & Hệ thống</div>
+      <div class="sidebar__group-label">Tài khoản &amp; Tiện ích</div>
       <div class="sidebar__list">
         <button class="sidebar__link" data-page="users" data-roles="ADMIN" onclick="App.showPage('users')">
           <i class="bi bi-person-badge-fill"></i>
-          <span>Tài khoản người dùng</span>
+          <span style="flex: 1; text-align: left;">Nhân viên &amp; Tài khoản</span>
+          <span id="sidebar-reset-badge" class="badge-hk badge-hk--danger hidden" style="font-size: 11px; padding: 1px 7px;">0</span>
         </button>
         <button class="sidebar__link" type="button" onclick="App.openChangePasswordModal()">
           <i class="bi bi-shield-lock-fill"></i>
           <span>Đổi mật khẩu</span>
-        </button>
-        <button class="sidebar__link" type="button" onclick="window.print()">
-          <i class="bi bi-printer-fill"></i>
-          <span>In trang hiện tại</span>
         </button>
       </div>
     </div>
@@ -63,8 +60,8 @@
     <div class="sidebar__security-card">
       <i class="bi bi-shield-check"></i>
       <div>
-        <strong style="color: #ffffff; font-size: 12px;">Kết nối an toàn</strong><br />
-        Đồng bộ trực tiếp với CSDL <code>DB_iLingGO_TraCu</code>.
+        <strong style="color: #ffffff; font-size: 12px;">Cơ sở Trà Cú</strong><br />
+        Mọi thông tin điểm danh được lưu tự động cho trung tâm.
       </div>
     </div>
   </div>
@@ -89,9 +86,10 @@
       <i class="bi bi-people"></i>
       <span>Học viên</span>
     </button>
-    <button class="mobile-nav__btn" data-page="users" data-roles="ADMIN" onclick="App.showPage('users')">
+    <button class="mobile-nav__btn" data-page="users" data-roles="ADMIN" onclick="App.showPage('users')" style="position: relative;">
       <i class="bi bi-person-badge"></i>
-      <span>Tài khoản</span>
+      <span>Nhân viên</span>
+      <span id="mobile-reset-badge" class="mobile-nav__dot hidden">0</span>
     </button>
     <button class="mobile-nav__btn" data-roles="TEACHER" type="button" onclick="App.openChangePasswordModal()">
       <i class="bi bi-shield-lock"></i>

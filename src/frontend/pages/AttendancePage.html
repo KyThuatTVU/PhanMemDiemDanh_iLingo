@@ -1,27 +1,40 @@
 <section id="page-attendance" class="page">
   <div class="page-stack">
-    <div class="page-header">
+    <div class="page-header no-print">
       <div>
         <h1 class="page-header__title">Bảng điểm danh lớp học</h1>
         <p class="page-header__sub">
-          Chọn lớp và ngày học, đánh dấu trạng thái và nhấn <strong>Lưu điểm danh</strong> để đồng bộ vào bảng <code>ATTENDANCE</code>.
+          Chọn lớp, bấm trực tiếp vào ô từng buổi để đánh dấu đi học rồi nhấn <strong>Lưu điểm danh</strong>.
         </p>
       </div>
-      <div class="page-header__actions no-print">
-        <button
-          id="att-compact-btn"
-          type="button"
-          class="btn-hk-outline"
-          onclick="App.toggleCompactAttendance()"
-        >
-          <i class="bi bi-arrows-collapse"></i>
-          <span>Xem gọn</span>
+      <div class="page-header__actions att-header-actions">
+        <div class="att-view-switch" role="group" aria-label="Kiểu xem điểm danh">
+          <button type="button" id="att-mode-grid-btn" class="att-view-switch__btn is-active" onclick="App.setAttendanceViewMode('grid')">
+            <i class="bi bi-grid-3x3"></i>
+            <span>Lưới</span>
+          </button>
+          <button type="button" id="att-mode-single-btn" class="att-view-switch__btn" onclick="App.setAttendanceViewMode('single')">
+            <i class="bi bi-phone"></i>
+            <span>1 buổi</span>
+          </button>
+        </div>
+        <button type="button" class="btn-hk-outline att-secondary-btn" data-roles="ADMIN" onclick="App.openClassMetaModal()">
+          <i class="bi bi-sliders"></i>
+          <span>Thông tin khóa</span>
+        </button>
+        <button type="button" class="btn-hk-outline att-secondary-btn" onclick="App.exportAttendanceCsv()">
+          <i class="bi bi-file-earmark-spreadsheet"></i>
+          <span>Xuất Excel</span>
+        </button>
+        <button type="button" class="btn-hk-outline att-secondary-btn att-print-btn" onclick="window.print()">
+          <i class="bi bi-printer"></i>
+          <span>In phiếu</span>
         </button>
         <button
           id="att-save-btn"
           type="button"
-          class="btn-hk"
-          onclick="App.saveAttendance()"
+          class="btn-hk att-primary-save"
+          onclick="App.saveAttendanceGrid()"
         >
           <i class="bi bi-check2-circle"></i>
           <span id="att-save-text">Lưu điểm danh</span>
@@ -29,47 +42,244 @@
       </div>
     </div>
 
-    <!-- Thanh chọn lớp nhanh dạng Pill + chọn ngày -->
-    <div class="toolbar-card no-print">
-      <div id="att-class-pills" class="class-pills-bar" style="flex: 1;">
+    <!-- Thanh chọn lớp + thanh trạng thái hôm nay + thanh chọn nhanh trạng thái -->
+    <div class="toolbar-card no-print att-toolbar-card">
+      <div id="att-class-pills" class="class-pills-bar">
         <span class="text-muted" style="font-size: 13px;">Đang tải danh sách lớp...</span>
       </div>
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <label class="form-label" for="att-date" style="margin: 0; white-space: nowrap;">Ngày học:</label>
-        <input
-          id="att-date"
-          type="date"
-          class="form-control"
-          style="width: auto;"
-          onchange="App.loadAttendanceBoard()"
-        />
+
+      <div id="att-today-banner" class="att-today-banner hidden"></div>
+
+      <div id="att-brush-row" class="att-brush-row">
+        <div class="att-brush-group" id="att-brush-bar" role="group" aria-label="Chế độ đánh dấu nhanh">
+          <span class="att-brush-label">Chế độ bấm:</span>
+          <button type="button" class="att-brush-btn is-active" data-brush="cycle" onclick="App.setGridBrush('cycle')">
+            Đổi vòng
+          </button>
+          <button type="button" class="att-brush-btn" data-brush="Có mặt" onclick="App.setGridBrush('Có mặt')">
+            <span class="grid-dot grid-dot--present">✓</span> Có mặt
+          </button>
+          <button type="button" class="att-brush-btn" data-brush="Đi trễ" onclick="App.setGridBrush('Đi trễ')">
+            <span class="grid-dot grid-dot--late">T</span> Đi trễ
+          </button>
+          <button type="button" class="att-brush-btn" data-brush="Vắng có phép" onclick="App.setGridBrush('Vắng có phép')">
+            <span class="grid-dot grid-dot--excused">P</span> Vắng phép
+          </button>
+          <button type="button" class="att-brush-btn" data-brush="Vắng không phép" onclick="App.setGridBrush('Vắng không phép')">
+            <span class="grid-dot grid-dot--absent">V</span> Vắng K.phép
+          </button>
+          <button type="button" class="att-brush-btn" data-brush="" onclick="App.setGridBrush('')">
+            <i class="bi bi-eraser"></i> Xóa ô
+          </button>
+        </div>
+        <div class="att-brush-hint">
+          <i class="bi bi-info-circle"></i>
+          Bấm nút <strong>✓</strong> ở dòng buổi để đánh dấu có mặt cả lớp
+        </div>
       </div>
     </div>
 
-    <!-- Bảng điểm danh đa mật độ (Desktop Table -> Mobile Card 3 cột + Segmented Pill Bar) -->
-    <div id="att-board" class="table-card att-board">
-      <div class="hk-table-wrap">
-        <table class="hk-table">
-          <thead>
-            <tr>
-              <th style="width: 56px;">STT</th>
-              <th>Học viên</th>
-              <th>Trạng thái điểm danh</th>
-              <th style="width: 240px;">Ghi chú</th>
-            </tr>
-          </thead>
-          <tbody id="att-tbody">
-            <tr>
-              <td colspan="4">
-                <div class="empty-state">
-                  <i class="bi bi-calendar2-check"></i>
-                  Chọn lớp học phía trên để tải danh sách điểm danh.
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+    <!-- Chế độ điểm danh 1 buổi tối ưu ngón tay cho điện thoại -->
+    <div id="att-single-wrap" class="att-single-wrap hidden no-print"></div>
+
+    <!-- Phiếu điểm danh lưới theo mẫu STUDENT ATTENDANCE SHEET -->
+    <div id="att-sheet-card" class="table-card att-sheet-card">
+      <!-- Đầu phiếu thông tin lớp & khóa học -->
+      <div class="att-sheet-head">
+        <div class="att-sheet-title-wrap">
+          <h2 class="att-sheet-title">STUDENT ATTENDANCE SHEET</h2>
+          <div class="att-sheet-sub">Trung tâm Ngoại ngữ iLINGO • <em>For A Better Future</em></div>
+        </div>
+
+        <button
+          type="button"
+          id="att-meta-toggle"
+          class="att-meta-toggle no-print"
+          onclick="App.toggleMobileSheetMeta()"
+        >
+          <span id="att-meta-summary">Chi tiết lớp &amp; khóa học</span>
+          <i class="bi bi-chevron-down"></i>
+        </button>
+
+        <div id="att-meta-grid" class="att-meta-grid">
+          <div class="att-meta-item">
+            <span class="att-meta-label">CLASS:</span>
+            <strong id="sheet-class">—</strong>
+          </div>
+          <div class="att-meta-item">
+            <span class="att-meta-label">TIME:</span>
+            <span id="sheet-time">—</span>
+          </div>
+          <div class="att-meta-item">
+            <span class="att-meta-label">ROOM:</span>
+            <span id="sheet-room">—</span>
+          </div>
+          <div class="att-meta-item">
+            <span class="att-meta-label">TEACHER:</span>
+            <strong id="sheet-teacher">—</strong>
+          </div>
+
+          <div class="att-meta-item">
+            <span class="att-meta-label">COURSE:</span>
+            <span id="sheet-course">—</span>
+          </div>
+          <div class="att-meta-item att-meta-item--wide">
+            <span class="att-meta-label">OPENING DATE:</span>
+            <span id="sheet-opening">—</span>
+            <span id="sheet-sessions-badge" class="badge-hk badge-hk--brand" style="margin-left: 6px;">16 buổi</span>
+          </div>
+          <div class="att-meta-item">
+            <span class="att-meta-label">COURSE BOOK:</span>
+            <span id="sheet-book">—</span>
+          </div>
+        </div>
       </div>
+
+      <!-- Lưới điểm danh (cuộn ngang mượt, ghim cột STT & Họ tên bên trái) -->
+      <div id="att-grid-wrap" class="att-grid-wrap">
+        <div class="empty-state">
+          <i class="bi bi-calendar2-check"></i>
+          Chọn lớp học phía trên để mở bảng điểm danh.
+        </div>
+      </div>
+
+      <!-- Chân phiếu ký tên (hiển thị đẹp cả trên màn hình và khi in A4 ngang) -->
+      <div id="att-sheet-sign" class="att-sheet-sign hidden">
+        <div id="sheet-sign-date" class="att-sheet-sign__date">Trà Cú, ngày ... tháng ... năm ...</div>
+        <div class="att-sheet-sign__cols">
+          <div class="att-sheet-sign__col">
+            <div class="att-sheet-sign__role">LẬP BẢNG</div>
+            <div id="sheet-prepared-by" class="att-sheet-sign__name">—</div>
+          </div>
+          <div class="att-sheet-sign__col">
+            <div class="att-sheet-sign__role">GIÁO VIÊN</div>
+            <div id="sheet-sign-teacher" class="att-sheet-sign__name">—</div>
+          </div>
+          <div class="att-sheet-sign__col">
+            <div class="att-sheet-sign__role">GIÁM ĐỐC</div>
+            <div id="sheet-director" class="att-sheet-sign__name">—</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Thanh nổi Lưu điểm danh trên điện thoại khi có thay đổi chưa lưu -->
+    <div id="att-mobile-savebar" class="att-mobile-savebar hidden no-print">
+      <div class="att-mobile-savebar__text">
+        <i class="bi bi-dot" style="font-size: 22px; color: var(--hk-accent-500);"></i>
+        <span>Có thay đổi điểm danh chưa lưu</span>
+      </div>
+      <button type="button" id="att-mobile-save-btn" class="btn-hk btn-sm" onclick="App.saveAttendanceGrid()">
+        <i class="bi bi-check2-circle"></i>
+        <span>Lưu ngay</span>
+      </button>
     </div>
   </div>
 </section>
+
+<!-- Hộp thoại chỉnh sửa thông tin khóa học & số buổi -->
+<div id="modal-class-meta" class="modal-backdrop hidden" onclick="App.handleClassMetaBackdropClose(event)">
+  <div class="modal-card" style="max-width: 560px;" role="dialog" aria-modal="true" aria-labelledby="cm-title">
+    <div class="modal-head">
+      <h3 id="cm-title" class="modal-title">Thông tin khóa học &amp; phiếu điểm danh</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeClassMetaModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <form id="cm-form" onsubmit="App.handleSaveClassMeta(event)">
+      <div class="modal-body" style="max-height: 82vh; overflow-y: auto; padding: 14px 20px;">
+        <div id="cm-error" class="alert-error hidden" role="alert">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span id="cm-error-text"></span>
+        </div>
+
+        <div class="form-grid">
+          <div class="span-8">
+            <label class="form-label" for="cm-classname">Tên lớp (CLASS)</label>
+            <input id="cm-classname" class="form-control" type="text" placeholder="Ví dụ: KIDS 2.10" required />
+          </div>
+          <div class="span-4">
+            <label class="form-label" for="cm-course">Khóa (COURSE)</label>
+            <input id="cm-course" class="form-control" type="text" placeholder="Ví dụ: 1 hoặc 2" />
+          </div>
+
+          <div class="span-12">
+            <label class="form-label">Thứ học trong tuần <span style="color: var(--hk-danger);">*</span></label>
+            <div id="cm-days" class="day-picker" role="group" aria-label="Chọn thứ học trong tuần">
+              <label class="day-chip"><input type="checkbox" value="1" onchange="App.handleClassDaysChange('cm')" /><span>T2</span></label>
+              <label class="day-chip"><input type="checkbox" value="2" onchange="App.handleClassDaysChange('cm')" /><span>T3</span></label>
+              <label class="day-chip"><input type="checkbox" value="3" onchange="App.handleClassDaysChange('cm')" /><span>T4</span></label>
+              <label class="day-chip"><input type="checkbox" value="4" onchange="App.handleClassDaysChange('cm')" /><span>T5</span></label>
+              <label class="day-chip"><input type="checkbox" value="5" onchange="App.handleClassDaysChange('cm')" /><span>T6</span></label>
+              <label class="day-chip"><input type="checkbox" value="6" onchange="App.handleClassDaysChange('cm')" /><span>T7</span></label>
+              <label class="day-chip"><input type="checkbox" value="0" onchange="App.handleClassDaysChange('cm')" /><span>CN</span></label>
+            </div>
+          </div>
+
+          <div class="span-3">
+            <label class="form-label" for="cm-time-start">Từ giờ</label>
+            <input id="cm-time-start" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('cm')" />
+          </div>
+          <div class="span-3">
+            <label class="form-label" for="cm-time-end">Đến giờ</label>
+            <input id="cm-time-end" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('cm')" />
+            <input id="cm-schedule" type="hidden" />
+          </div>
+          <div class="span-6">
+            <label class="form-label" for="cm-room">Phòng (ROOM)</label>
+            <input id="cm-room" class="form-control" type="text" placeholder="Ví dụ: Lingo 2" />
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="cm-start-date">Từ ngày (Khai giảng) <span style="color: var(--hk-danger);">*</span></label>
+            <input id="cm-start-date" class="form-control" type="date" required onchange="App.syncClassFormSchedulePreview('cm')" />
+          </div>
+          <div class="span-6">
+            <label class="form-label" for="cm-end-date">Đến ngày (Kết thúc)</label>
+            <input id="cm-end-date" class="form-control" type="date" onchange="App.handleClassEndDateChange('cm')" />
+            <input id="cm-opening" type="hidden" />
+          </div>
+
+          <div class="span-12">
+            <label class="form-label" for="cm-book">Giáo trình (COURSE BOOK)</label>
+            <input id="cm-book" class="form-control" type="text" placeholder="Ví dụ: First Friends 2" />
+          </div>
+
+          <div class="span-4">
+            <label class="form-label" for="cm-weeks">Số tuần</label>
+            <input id="cm-weeks" class="form-control" type="number" min="1" max="30" value="8" oninput="App.handleClassWeeksChange('cm')" />
+          </div>
+          <div class="span-4">
+            <label class="form-label" for="cm-sessions-per-week">Buổi / tuần</label>
+            <input id="cm-sessions-per-week" class="form-control" type="number" min="1" max="7" value="2" readonly style="background: var(--hk-surface-2);" />
+          </div>
+          <div class="span-4">
+            <label class="form-label" for="cm-total-sessions">Tổng số buổi</label>
+            <input id="cm-total-sessions" class="form-control" type="number" min="1" max="60" value="16" required oninput="App.handleClassSessionsChange('cm')" />
+          </div>
+
+          <div class="span-12">
+            <div id="cm-schedule-preview" class="schedule-preview-box">
+              Chọn <strong>Thứ học</strong> và <strong>Ngày khai giảng</strong> để hệ thống tự tính toàn bộ lịch học.
+            </div>
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="cm-prepared-by">Người lập bảng</label>
+            <input id="cm-prepared-by" class="form-control" type="text" placeholder="Ví dụ: THẠCH THỊ NA QUI" />
+          </div>
+          <div class="span-6">
+            <label class="form-label" for="cm-director">Giám đốc / Tổng Giám đốc</label>
+            <input id="cm-director" class="form-control" type="text" placeholder="Ví dụ: HUỲNH VĂN DIỂN" />
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-hk-outline" onclick="App.closeClassMetaModal()">Hủy</button>
+        <button id="cm-submit-btn" type="submit" class="btn-hk">Lưu thông tin</button>
+      </div>
+    </form>
+  </div>
+</div>
