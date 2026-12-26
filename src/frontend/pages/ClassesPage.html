@@ -130,18 +130,29 @@
             </div>
           </div>
 
-          <div class="span-3">
-            <label class="form-label" for="cf-time-start">Từ giờ</label>
-            <input id="cf-time-start" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('cf')" />
+          <div class="span-12">
+            <div class="day-times-box">
+              <div class="day-times-box__head">
+                <label class="form-label" style="margin-bottom: 0;">Khung giờ học theo từng thứ</label>
+                <button
+                  type="button"
+                  id="cf-apply-all-times"
+                  class="btn-link-inline hidden"
+                  style="font-size: 12px;"
+                  onclick="App.applyFirstDayTimeToAll('cf')"
+                  title="Sao chép khung giờ của thứ đầu tiên sang các thứ còn lại"
+                >
+                  <i class="bi bi-copy"></i> Dùng giờ đầu cho tất cả thứ
+                </button>
+              </div>
+              <div id="cf-day-times-list" class="day-times-list">
+                <div class="day-times-empty">Chọn thứ học ở trên để cấu hình giờ riêng cho từng thứ.</div>
+              </div>
+              <input id="cf-schedule" type="hidden" />
+            </div>
           </div>
 
-          <div class="span-3">
-            <label class="form-label" for="cf-time-end">Đến giờ</label>
-            <input id="cf-time-end" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('cf')" />
-            <input id="cf-schedule" type="hidden" />
-          </div>
-
-          <div class="span-6">
+          <div class="span-12">
             <label class="form-label" for="cf-book">Giáo trình</label>
             <input id="cf-book" class="form-control" type="text" placeholder="Ví dụ: First Friends 2" />
           </div>
@@ -263,18 +274,29 @@
             </div>
           </div>
 
-          <div class="span-3">
-            <label class="form-label" for="pc-time-start">Từ giờ</label>
-            <input id="pc-time-start" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('pc')" />
+          <div class="span-12">
+            <div class="day-times-box">
+              <div class="day-times-box__head">
+                <label class="form-label" style="margin-bottom: 0;">Khung giờ học theo từng thứ</label>
+                <button
+                  type="button"
+                  id="pc-apply-all-times"
+                  class="btn-link-inline hidden"
+                  style="font-size: 12px;"
+                  onclick="App.applyFirstDayTimeToAll('pc')"
+                  title="Sao chép khung giờ của thứ đầu tiên sang các thứ còn lại"
+                >
+                  <i class="bi bi-copy"></i> Dùng giờ đầu cho tất cả thứ
+                </button>
+              </div>
+              <div id="pc-day-times-list" class="day-times-list">
+                <div class="day-times-empty">Chọn thứ học ở trên để cấu hình giờ riêng cho từng thứ.</div>
+              </div>
+              <input id="pc-schedule" type="hidden" />
+            </div>
           </div>
 
-          <div class="span-3">
-            <label class="form-label" for="pc-time-end">Đến giờ</label>
-            <input id="pc-time-end" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('pc')" />
-            <input id="pc-schedule" type="hidden" />
-          </div>
-
-          <div class="span-6">
+          <div class="span-12">
             <label class="form-label" for="pc-book">Giáo trình</label>
             <input id="pc-book" class="form-control" type="text" placeholder="Ví dụ: First Friends 2" />
           </div>

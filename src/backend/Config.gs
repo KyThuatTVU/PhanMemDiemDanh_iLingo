@@ -31,6 +31,7 @@ const APP_CONFIG = {
       'Department',
       'JoinDate',
       'Note',
+      'AllowedClasses',
     ],
     CLASSES: [
       'ClassID',
@@ -67,6 +68,9 @@ const APP_CONFIG = {
       'SubstituteTeacher',
       'UpdatedBy',
       'UpdatedAt',
+      'TeacherID',
+      'TimeSlot',
+      'DurationHours',
     ],
     STUDENT_COURSE_NOTES: [
       'NoteKey',

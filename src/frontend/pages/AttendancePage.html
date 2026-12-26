@@ -217,16 +217,29 @@
             </div>
           </div>
 
-          <div class="span-3">
-            <label class="form-label" for="cm-time-start">Từ giờ</label>
-            <input id="cm-time-start" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('cm')" />
+          <div class="span-12">
+            <div class="day-times-box">
+              <div class="day-times-box__head">
+                <label class="form-label" style="margin-bottom: 0;">Khung giờ học theo từng thứ</label>
+                <button
+                  type="button"
+                  id="cm-apply-all-times"
+                  class="btn-link-inline hidden"
+                  style="font-size: 12px;"
+                  onclick="App.applyFirstDayTimeToAll('cm')"
+                  title="Sao chép khung giờ của thứ đầu tiên sang các thứ còn lại"
+                >
+                  <i class="bi bi-copy"></i> Dùng giờ đầu cho tất cả thứ
+                </button>
+              </div>
+              <div id="cm-day-times-list" class="day-times-list">
+                <div class="day-times-empty">Chọn thứ học ở trên để cấu hình giờ riêng cho từng thứ.</div>
+              </div>
+              <input id="cm-schedule" type="hidden" />
+            </div>
           </div>
-          <div class="span-3">
-            <label class="form-label" for="cm-time-end">Đến giờ</label>
-            <input id="cm-time-end" class="form-control" type="time" onchange="App.syncClassFormSchedulePreview('cm')" />
-            <input id="cm-schedule" type="hidden" />
-          </div>
-          <div class="span-6">
+
+          <div class="span-12">
             <label class="form-label" for="cm-room">Phòng (ROOM)</label>
             <input id="cm-room" class="form-control" type="text" placeholder="Ví dụ: Lingo 2" />
           </div>

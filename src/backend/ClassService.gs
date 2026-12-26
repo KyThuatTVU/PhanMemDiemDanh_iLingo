@@ -43,9 +43,9 @@ function apiGetClasses(token) {
     };
   });
 
-  if (auth.user.Role === APP_CONFIG.ROLES.TEACHER) {
+  if (String(auth.user.Role || '').toUpperCase() !== APP_CONFIG.ROLES.ADMIN) {
     enriched = enriched.filter(function (c) {
-      return String(c.TeacherID) === String(auth.user.UserID);
+      return isClassOwnedByUser_(c, auth.user);
     });
   }
 
@@ -53,16 +53,59 @@ function apiGetClasses(token) {
 }
 
 /**
- * Chuẩn hóa & tự tính ngày kết thúc + số buổi/tuần từ Ngày khai giảng, Lịch học và Tổng số buổi.
+ * Chuẩn hóa & tự tính ngày kết thúc + số buổi/tuần từ Ngày khai giảng, Lịch học (hỗ trợ giờ riêng từng thứ) và Tổng số buổi.
  */
-function buildValidatedClassSchedule_(openingDateRaw, scheduleRaw, totalSessionsRaw, sessionsPerWeekRaw) {
+function buildValidatedClassSchedule_(openingDateRaw, scheduleRaw, totalSessionsRaw, sessionsPerWeekRaw, dayTimesRaw) {
   let totalSessions = parseInt(totalSessionsRaw, 10);
   if (isNaN(totalSessions) || totalSessions < 1) totalSessions = 16;
   if (totalSessions > 60) totalSessions = 60;
 
-  const scheduleStr = String(scheduleRaw || '').trim();
+  let scheduleStr = String(scheduleRaw || '').trim();
   const openingStr = String(openingDateRaw || '').trim();
   const startIso = parseOpeningStartIso_(openingStr);
+
+  // Nếu client gửi cấu hình giờ chi tiết theo từng thứ (dayTimesRaw = { "1": { start, end }, ... }), chuẩn hóa lại scheduleStr
+  if (dayTimesRaw && typeof dayTimesRaw === 'object') {
+    const dtDays = Object.keys(dayTimesRaw)
+      .map(function (k) {
+        return parseInt(k, 10);
+      })
+      .filter(function (d) {
+        return !isNaN(d) && d >= 0 && d <= 6;
+      });
+    if (dtDays.length > 0) {
+      for (let i = 0; i < dtDays.length; i++) {
+        const d = dtDays[i];
+        const slot = dayTimesRaw[d] || dayTimesRaw[String(d)] || {};
+        const st = String(slot.start || '').trim();
+        const en = String(slot.end || '').trim();
+        if (!st || !en) {
+          return {
+            ok: false,
+            error:
+              'Vui lòng nhập đầy đủ Từ giờ và Đến giờ cho ' +
+              formatWeekdayVn_(d, false) +
+              '.',
+          };
+        }
+        if (en <= st) {
+          return {
+            ok: false,
+            error:
+              'Khung giờ học ' +
+              formatWeekdayVn_(d, false) +
+              ' không hợp lệ: Giờ kết thúc (' +
+              en +
+              ') phải sau Giờ bắt đầu (' +
+              st +
+              ').',
+          };
+        }
+      }
+      scheduleStr = formatScheduleFromDayTimes_(dtDays, dayTimesRaw);
+    }
+  }
+
   const weekdays = parseScheduleWeekdays_(scheduleStr);
 
   if (!startIso) {
@@ -78,9 +121,30 @@ function buildValidatedClassSchedule_(openingDateRaw, scheduleRaw, totalSessions
     };
   }
 
-  // Kiểm tra khung giờ học (nếu có cả giờ bắt đầu và giờ kết thúc thì giờ kết thúc phải sau giờ bắt đầu)
-  const trMatch = scheduleStr.match(/(\d{1,2})\s*[:hg]\s*(\d{0,2})\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})/i);
-  if (trMatch) {
+  // Kiểm tra khung giờ học cho TỪNG thứ đã chọn
+  const parsedDayTimes = parseScheduleDayTimes_(scheduleStr);
+  for (let i = 0; i < weekdays.length; i++) {
+    const d = weekdays[i];
+    const slot = parsedDayTimes[d] || {};
+    if (slot.start && slot.end && slot.end <= slot.start) {
+      return {
+        ok: false,
+        error:
+          'Khung giờ học ' +
+          formatWeekdayVn_(d, false) +
+          ' không hợp lệ: Giờ kết thúc (' +
+          slot.end +
+          ') phải sau Giờ bắt đầu (' +
+          slot.start +
+          ').',
+      };
+    }
+  }
+
+  // Kiểm tra dự phòng nếu người dùng nhập chuỗi giờ tự do trong Schedule
+  const timeRangeRe = /(\d{1,2})\s*[:hg]\s*(\d{0,2})\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})/gi;
+  let trMatch;
+  while ((trMatch = timeRangeRe.exec(scheduleStr)) !== null) {
     const startMin = parseInt(trMatch[1], 10) * 60 + (trMatch[2] ? parseInt(trMatch[2], 10) : 0);
     const endMin = parseInt(trMatch[3], 10) * 60 + (trMatch[4] ? parseInt(trMatch[4], 10) : 0);
     if (!isNaN(startMin) && !isNaN(endMin) && endMin <= startMin) {
@@ -115,19 +179,22 @@ function buildValidatedClassSchedule_(openingDateRaw, scheduleRaw, totalSessions
 }
 
 /**
- * Đồng bộ toàn bộ ngày học tự động tính của lớp xuống bảng CLASS_SESSIONS (giữ nguyên GV dạy thay).
+ * Đồng bộ toàn bộ ngày học & khung giờ theo từng thứ tự động tính của lớp xuống bảng CLASS_SESSIONS (giữ nguyên GV dạy thay và GV đã dạy).
  */
 function syncClassSessionDates_(classId, generated, totalSessions, userId) {
   if (!generated || !generated.configured) return;
   const cid = String(classId || '').trim();
   if (!cid) return;
 
-  const existingSubs = {};
+  const existingMeta = {};
   readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS).forEach(function (r) {
     if (String(r.ClassID) === cid) {
       const sno = parseInt(r.SessionNo, 10);
       if (!isNaN(sno)) {
-        existingSubs[sno] = String(r.SubstituteTeacher || '').trim();
+        existingMeta[sno] = {
+          substitute: String(r.SubstituteTeacher || '').trim(),
+          teacherId: String(r.TeacherID || '').trim(),
+        };
       }
     }
   });
@@ -137,14 +204,18 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId) {
   for (let s = 1; s <= totalSessions; s++) {
     const item = generated.sessions[s];
     if (!item) continue;
+    const prev = existingMeta[s] || {};
     records.push({
       SessionKey: cid + '::S' + s,
       ClassID: cid,
       SessionNo: s,
       SessionDate: "'" + item.date,
-      SubstituteTeacher: existingSubs[s] || '',
+      SubstituteTeacher: prev.substitute || '',
       UpdatedBy: userId || '',
       UpdatedAt: nowStr,
+      TeacherID: prev.teacherId || '',
+      TimeSlot: item.timeRange || '',
+      DurationHours: item.durationHours || 0,
     });
   }
 
@@ -222,6 +293,46 @@ function checkCanReduceTotalSessions_(classId, newTotalSessions) {
   return { ok: true };
 }
 
+/**
+ * Đồng bộ hai chiều: khi Admin gán hoặc đổi Giáo viên phụ trách ở trang Lớp học,
+ * tự cập nhật danh sách AllowedClasses tương ứng trong bảng USERS.
+ */
+function syncClassTeacherToUserAllowed_(classId, oldTeacherId, newTeacherId) {
+  const cid = String(classId || '').trim();
+  const oldTid = String(oldTeacherId || '').trim();
+  const newTid = String(newTeacherId || '').trim();
+  if (!cid) return;
+
+  const userSheet = getSheet_(APP_CONFIG.SHEETS.USERS);
+  ensureHeaderRow_(userSheet, APP_CONFIG.HEADERS.USERS);
+  const users = readTable_(APP_CONFIG.SHEETS.USERS, true);
+
+  if (oldTid && oldTid !== newTid) {
+    const oldUser = users.find(function (u) {
+      return String(u.UserID || '').trim() === oldTid;
+    });
+    if (oldUser) {
+      const nextList = parseAllowedClassIds_(oldUser.AllowedClasses).filter(function (x) {
+        return x !== cid;
+      });
+      updateCellByRow_(APP_CONFIG.SHEETS.USERS, oldUser._rowIndex, 'AllowedClasses', nextList.join(','));
+    }
+  }
+
+  if (newTid) {
+    const newUser = users.find(function (u) {
+      return String(u.UserID || '').trim() === newTid;
+    });
+    if (newUser && String(newUser.Role || '').toUpperCase() !== APP_CONFIG.ROLES.ADMIN) {
+      const curList = parseAllowedClassIds_(newUser.AllowedClasses);
+      if (curList.indexOf(cid) === -1) {
+        curList.push(cid);
+        updateCellByRow_(APP_CONFIG.SHEETS.USERS, newUser._rowIndex, 'AllowedClasses', curList.join(','));
+      }
+    }
+  }
+}
+
 function apiCreateClass(token, payload) {
   const auth = requireAuth_(token, [APP_CONFIG.ROLES.ADMIN]);
   if (!auth.ok) return auth;
@@ -234,7 +345,8 @@ function apiCreateClass(token, payload) {
     payload.OpeningDate,
     payload.Schedule,
     payload.TotalSessions,
-    payload.SessionsPerWeek
+    payload.SessionsPerWeek,
+    payload.DayTimes
   );
   if (!sched.ok) return sched;
 
@@ -260,6 +372,7 @@ function apiCreateClass(token, payload) {
 
     appendRecord_(APP_CONFIG.SHEETS.CLASSES, record);
     syncClassSessionDates_(classId, sched.generated, sched.totalSessions, auth.user.UserID);
+    syncClassTeacherToUserAllowed_(classId, '', record.TeacherID);
     return { ok: true, data: record };
   } finally {
     lock.releaseLock();
@@ -298,7 +411,8 @@ function apiUpdateClassMeta(token, payload) {
       nextOpening,
       nextSchedule,
       payload.TotalSessions !== undefined ? payload.TotalSessions : target.TotalSessions,
-      payload.SessionsPerWeek !== undefined ? payload.SessionsPerWeek : target.SessionsPerWeek
+      payload.SessionsPerWeek !== undefined ? payload.SessionsPerWeek : target.SessionsPerWeek,
+      payload.DayTimes
     );
     if (!sched.ok) return sched;
 
@@ -360,7 +474,8 @@ function apiUpdateClass(token, payload) {
       nextOpening,
       nextSchedule,
       payload.TotalSessions !== undefined ? payload.TotalSessions : target.TotalSessions,
-      payload.SessionsPerWeek !== undefined ? payload.SessionsPerWeek : target.SessionsPerWeek
+      payload.SessionsPerWeek !== undefined ? payload.SessionsPerWeek : target.SessionsPerWeek,
+      payload.DayTimes
     );
     if (!sched.ok) return sched;
 
@@ -386,6 +501,7 @@ function apiUpdateClass(token, payload) {
 
     updateRowByIndex_(APP_CONFIG.SHEETS.CLASSES, target._rowIndex, updates);
     syncClassSessionDates_(classId, sched.generated, sched.totalSessions, auth.user.UserID);
+    syncClassTeacherToUserAllowed_(classId, String(target.TeacherID || '').trim(), updates.TeacherID);
 
     return { ok: true, data: updates };
   } finally {
@@ -520,7 +636,8 @@ function apiPromoteClass(token, payload) {
       payload.OpeningDate,
       nextSchedule,
       payload.TotalSessions !== undefined ? payload.TotalSessions : sourceCls.TotalSessions,
-      payload.SessionsPerWeek !== undefined ? payload.SessionsPerWeek : sourceCls.SessionsPerWeek
+      payload.SessionsPerWeek !== undefined ? payload.SessionsPerWeek : sourceCls.SessionsPerWeek,
+      payload.DayTimes
     );
     if (!sched.ok) return sched;
 
@@ -542,6 +659,7 @@ function apiPromoteClass(token, payload) {
     };
     appendRecord_(APP_CONFIG.SHEETS.CLASSES, newClassRecord);
     syncClassSessionDates_(newClassId, sched.generated, sched.totalSessions, auth.user.UserID);
+    syncClassTeacherToUserAllowed_(newClassId, '', newClassRecord.TeacherID);
 
     // Chuyển hàng loạt toàn bộ học viên Đang học từ lớp cũ sang lớp mới
     const students = readTable_(APP_CONFIG.SHEETS.STUDENTS, true);

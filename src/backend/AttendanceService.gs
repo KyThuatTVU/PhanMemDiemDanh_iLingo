@@ -1,12 +1,445 @@
 /**
- * Xử lý nghiệp vụ điểm danh (bảng ATTENDANCE) và thống kê Tổng quan Dashboard.
+ * Xử lý nghiệp vụ điểm danh (bảng ATTENDANCE), thống kê buổi dạy giáo viên và Tổng quan Dashboard.
  */
+
+/**
+ * Tính toán thống kê buổi dạy giáo viên từ dữ liệu điểm danh thực tế (ATTENDANCE + CLASS_SESSIONS + CLASSES).
+ * - Khi giáo viên điểm danh học viên cho lớp mình phụ trách, buổi đó tự động được ghi nhận & thống kê.
+ * - Phân quyền nghiêm ngặt: Giáo viên chỉ xem được thống kê buổi dạy của chính mình & lớp mình phụ trách.
+ */
+function computeTeachingStats_(viewerUser, monthFilter, teacherFilter, classFilter, preloadedTables) {
+  const isAdmin = String((viewerUser && viewerUser.Role) || '').toUpperCase() === APP_CONFIG.ROLES.ADMIN;
+  const viewerUid = String((viewerUser && viewerUser.UserID) || '').trim();
+  const targetMonth = String(monthFilter || '').trim(); // yyyy-MM hoặc '' (toàn bộ)
+  const targetClassId = String(classFilter || '').trim();
+  const effectiveTeacherId = isAdmin ? String(teacherFilter || '').trim() : viewerUid;
+
+  const tables = preloadedTables || {};
+  const allUsers = tables.users || readTable_(APP_CONFIG.SHEETS.USERS);
+  const allClasses = tables.classes || readTable_(APP_CONFIG.SHEETS.CLASSES);
+  const allStudents = tables.students || readTable_(APP_CONFIG.SHEETS.STUDENTS);
+  const allSessions = tables.sessions || readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS);
+  const allAttendance = tables.attendance || readTable_(APP_CONFIG.SHEETS.ATTENDANCE);
+
+  const userById = {};
+  const userByUsername = {};
+  allUsers.forEach(function (u) {
+    const uid = String(u.UserID || '').trim();
+    const uname = String(u.Username || '').trim().toLowerCase();
+    if (uid) userById[uid] = u;
+    if (uname) userByUsername[uname] = u;
+  });
+
+  const resolveTeacherId = function (rawId) {
+    const txt = String(rawId || '').trim();
+    if (!txt) return '';
+    if (userById[txt]) return txt;
+    const byU = userByUsername[txt.toLowerCase()];
+    return byU ? String(byU.UserID || '').trim() : txt;
+  };
+
+  // Bản đồ lớp & sĩ số đang học + lịch tự sinh theo từng lớp
+  const activeCountByClass = {};
+  allStudents.forEach(function (s) {
+    if (String(s.Status || 'ACTIVE').toUpperCase() === 'ACTIVE') {
+      const cid = String(s.ClassID || '').trim();
+      activeCountByClass[cid] = (activeCountByClass[cid] || 0) + 1;
+    }
+  });
+
+  const classById = {};
+  const autoSchedByClass = {};
+  const allowedClasses = [];
+  const allowedClassSet = {};
+  allClasses.forEach(function (c) {
+    const cid = String(c.ClassID || '').trim();
+    if (!cid) return;
+    classById[cid] = c;
+    autoSchedByClass[cid] = generateClassSessionSchedule_(
+      c.OpeningDate,
+      c.Schedule,
+      parseInt(c.TotalSessions, 10) || 16
+    );
+    if (isAdmin || isClassOwnedByUser_(c, viewerUser)) {
+      allowedClasses.push(c);
+      allowedClassSet[cid] = true;
+    }
+  });
+
+  // Bản đồ metadata từng buổi từ CLASS_SESSIONS
+  const sessionMetaMap = {};
+  allSessions.forEach(function (r) {
+    const cid = String(r.ClassID || '').trim();
+    const sno = parseInt(r.SessionNo, 10);
+    if (!cid || isNaN(sno) || sno < 1) return;
+    sessionMetaMap[cid + '::S' + sno] = r;
+  });
+
+  // Gom toàn bộ dòng điểm danh hợp lệ theo từng buổi học duy nhất (ClassID + SessionNo hoặc ClassID + Date)
+  const sessionGroups = {};
+  allAttendance.forEach(function (a) {
+    const status = String(a.Status || '').trim();
+    if (!status) return;
+    const cid = String(a.ClassID || '').trim();
+    if (!cid) return;
+    const cls = classById[cid];
+    if (!cls) return;
+
+    const sno = parseInt(a.SessionNo, 10);
+    const hasSno = !isNaN(sno) && sno >= 1;
+    const rawDateIso = normalizeSessionDateIso_(a.Date) || String(a.Date || '').trim();
+    const groupKey = hasSno ? cid + '::S' + sno : cid + '::D' + rawDateIso;
+    if (!groupKey) return;
+
+    if (!sessionGroups[groupKey]) {
+      sessionGroups[groupKey] = {
+        classId: cid,
+        sessionNo: hasSno ? sno : 0,
+        dateIso: rawDateIso,
+        latestByStudent: {},
+        markedBy: String(a.MarkedBy || '').trim(),
+        timestamp: String(a.Timestamp || '').trim(),
+      };
+    }
+
+    const grp = sessionGroups[groupKey];
+    const sid = String(a.StudentID || '').trim();
+    if (sid) {
+      grp.latestByStudent[sid] = status;
+    }
+    if (a.Timestamp && String(a.Timestamp) >= String(grp.timestamp || '')) {
+      grp.timestamp = String(a.Timestamp);
+      if (a.MarkedBy) grp.markedBy = String(a.MarkedBy).trim();
+    }
+    if (!grp.dateIso && rawDateIso) grp.dateIso = rawDateIso;
+  });
+
+  const sessionList = [];
+  const teacherAgg = {};
+  const classAgg = {};
+
+  // Khởi tạo trước các giáo viên trong phạm vi quyền xem (kể cả khi 0 buổi trong tháng đang chọn)
+  allUsers.forEach(function (u) {
+    const uid = String(u.UserID || '').trim();
+    if (!uid) return;
+    if (!isAdmin && uid !== viewerUid) return;
+    if (effectiveTeacherId && uid !== effectiveTeacherId) return;
+
+    const assignedCls = allowedClasses.filter(function (c) {
+      return (
+        resolveTeacherId(c.TeacherID) === uid &&
+        String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+      );
+    });
+    const isTeacherRole = String(u.Role || '').toUpperCase() === APP_CONFIG.ROLES.TEACHER;
+    if (isAdmin && !isTeacherRole && assignedCls.length === 0) return;
+
+    teacherAgg[uid] = {
+      TeacherID: uid,
+      TeacherName: String(u.FullName || u.Username || uid),
+      Username: String(u.Username || ''),
+      Position: String(u.Position || (isTeacherRole ? 'Giáo viên' : 'Quản lý')),
+      Status: normalizeUserStatus_(u.Status),
+      AssignedClassCount: assignedCls.length,
+      AssignedClassNames: assignedCls.map(function (c) {
+        return String(c.ClassName || c.ClassID);
+      }),
+      SessionsTaught: 0,
+      TotalHours: 0,
+      LastTaughtDate: '',
+      _classMap: {},
+    };
+  });
+
+  // Khởi tạo trước bảng theo lớp cho phạm vi được xem
+  allowedClasses.forEach(function (c) {
+    const cid = String(c.ClassID || '').trim();
+    const cTid = resolveTeacherId(c.TeacherID);
+    if (isAdmin && effectiveTeacherId && cTid !== effectiveTeacherId) return;
+    if (targetClassId && cid !== targetClassId) return;
+    const tUser = userById[cTid];
+    classAgg[cid] = {
+      ClassID: cid,
+      ClassName: String(c.ClassName || cid),
+      Course: String(c.Course || '').trim(),
+      Schedule: String(c.Schedule || '').trim(),
+      Room: String(c.Room || '').trim(),
+      Status: String(c.Status || 'ACTIVE').toUpperCase(),
+      TeacherID: cTid,
+      TeacherName: tUser ? String(tUser.FullName || tUser.Username) : cTid || 'Chưa phân công',
+      TotalCourseSessions: parseInt(c.TotalSessions, 10) || 16,
+      StudentCount: activeCountByClass[cid] || 0,
+      SessionsTaught: 0,
+      TotalHours: 0,
+      LastTaughtDate: '',
+    };
+  });
+
+  let totalPresentSum = 0;
+  let totalMarkedSum = 0;
+
+  Object.keys(sessionGroups).forEach(function (gk) {
+    const grp = sessionGroups[gk];
+    const cid = grp.classId;
+    const cls = classById[cid];
+    if (!cls) return;
+
+    // Kiểm tra quyền lớp
+    if (!isAdmin && !allowedClassSet[cid]) return;
+    if (targetClassId && cid !== targetClassId) return;
+
+    // Xác định ngày chuẩn của buổi học (ưu tiên lịch tự sinh của buổi -> fallback ngày lưu trong ATTENDANCE)
+    const autoSched = autoSchedByClass[cid];
+    const autoItem = grp.sessionNo > 0 && autoSched && autoSched.sessions ? autoSched.sessions[grp.sessionNo] : null;
+    const dateIso = (autoItem && autoItem.isoDate) || grp.dateIso || '';
+
+    // Lọc theo tháng yyyy-MM nếu có chọn
+    if (targetMonth && (!dateIso || dateIso.indexOf(targetMonth) !== 0)) return;
+
+    // Xác định giáo viên dạy buổi này:
+    // Ưu tiên TeacherID lưu tại thời điểm điểm danh trong CLASS_SESSIONS -> GV phụ trách lớp (CLASSES.TeacherID) -> người điểm danh
+    const meta = grp.sessionNo > 0 ? sessionMetaMap[cid + '::S' + grp.sessionNo] : null;
+    const metaTid = meta ? resolveTeacherId(meta.TeacherID) : '';
+    const ownerTid = resolveTeacherId(cls.TeacherID);
+    const markerTid = resolveTeacherId(grp.markedBy);
+    const teacherId = metaTid || ownerTid || markerTid;
+    if (!teacherId) return;
+
+    if (isAdmin && effectiveTeacherId && teacherId !== effectiveTeacherId) return;
+
+    // Đếm chuyên cần của buổi
+    let presentCount = 0;
+    let lateCount = 0;
+    let excusedCount = 0;
+    let absentCount = 0;
+    const studentIds = Object.keys(grp.latestByStudent);
+    let markedCount = 0;
+    studentIds.forEach(function (sid) {
+      const st = String(grp.latestByStudent[sid] || '').trim();
+      if (!st) return;
+      markedCount++;
+      if (st === APP_CONFIG.ATTENDANCE_STATUS.PRESENT) presentCount++;
+      else if (st === APP_CONFIG.ATTENDANCE_STATUS.LATE) lateCount++;
+      else if (st === APP_CONFIG.ATTENDANCE_STATUS.EXCUSED) excusedCount++;
+      else if (st === APP_CONFIG.ATTENDANCE_STATUS.ABSENT) absentCount++;
+    });
+    if (markedCount === 0) return;
+
+    // Khung giờ & số giờ dạy của buổi theo đúng thứ học
+    const dow = getIsoWeekday_(dateIso);
+    const dayLabel = dow !== -1 ? formatWeekdayVn_(dow, true) : (autoItem ? autoItem.dayLabel : '');
+    let timeSlot = (meta && String(meta.TimeSlot || '').trim()) || (autoItem && autoItem.timeRange) || '';
+    let durationHours =
+      (meta && parseFloat(meta.DurationHours)) || (autoItem && autoItem.durationHours) || 0;
+    if (!timeSlot && dow !== -1) {
+      const dtMap = parseScheduleDayTimes_(cls.Schedule);
+      const slot = dtMap[dow];
+      if (slot && (slot.start || slot.end)) {
+        timeSlot = slot.start && slot.end ? slot.start + '-' + slot.end : slot.start || slot.end;
+        durationHours = calcTimeRangeDurationHours_(slot.start, slot.end);
+      }
+    }
+    if (!durationHours && timeSlot) {
+      const tm = timeSlot.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
+      if (tm) durationHours = calcTimeRangeDurationHours_(tm[1], tm[2]);
+    }
+    durationHours = Math.round((durationHours || 0) * 100) / 100;
+
+    const totalStudents = Math.max(activeCountByClass[cid] || 0, markedCount);
+    const attended = presentCount + lateCount;
+    const rate = totalStudents > 0 ? Math.round((attended / totalStudents) * 100) : 0;
+    totalPresentSum += attended;
+    totalMarkedSum += totalStudents;
+
+    const tUser = userById[teacherId];
+    const teacherName = tUser ? String(tUser.FullName || tUser.Username) : teacherId;
+    const mUser = userById[markerTid];
+    const markedByName = mUser ? String(mUser.FullName || mUser.Username) : grp.markedBy || '';
+    const subTeacher = meta ? String(meta.SubstituteTeacher || '').trim() : '';
+
+    sessionList.push({
+      ClassID: cid,
+      ClassName: String(cls.ClassName || cid),
+      Room: String(cls.Room || '').trim(),
+      TeacherID: teacherId,
+      TeacherName: teacherName,
+      SessionNo: grp.sessionNo,
+      DateIso: dateIso,
+      DateDisplay: formatIsoToVnDate_(dateIso) || dateIso || '—',
+      DayLabel: dayLabel,
+      TimeSlot: timeSlot,
+      DurationHours: durationHours,
+      PresentCount: attended,
+      LateCount: lateCount,
+      ExcusedCount: excusedCount,
+      AbsentCount: excusedCount + absentCount,
+      MarkedCount: markedCount,
+      TotalStudents: totalStudents,
+      AttendanceRate: rate,
+      MarkedByName: markedByName,
+      SubstituteTeacher: subTeacher,
+      Timestamp: grp.timestamp || '',
+    });
+
+    // Cộng dồn theo giáo viên
+    if (!teacherAgg[teacherId]) {
+      const assignedCls = allowedClasses.filter(function (c) {
+        return (
+          resolveTeacherId(c.TeacherID) === teacherId &&
+          String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+        );
+      });
+      teacherAgg[teacherId] = {
+        TeacherID: teacherId,
+        TeacherName: teacherName,
+        Username: tUser ? String(tUser.Username || '') : '',
+        Position: tUser ? String(tUser.Position || 'Giáo viên') : 'Giáo viên',
+        Status: tUser ? normalizeUserStatus_(tUser.Status) : 'ACTIVE',
+        AssignedClassCount: assignedCls.length,
+        AssignedClassNames: assignedCls.map(function (c) {
+          return String(c.ClassName || c.ClassID);
+        }),
+        SessionsTaught: 0,
+        TotalHours: 0,
+        LastTaughtDate: '',
+        _classMap: {},
+      };
+    }
+
+    const tRow = teacherAgg[teacherId];
+    tRow.SessionsTaught++;
+    tRow.TotalHours = Math.round((tRow.TotalHours + durationHours) * 100) / 100;
+    if (dateIso && (!tRow.LastTaughtDate || dateIso > tRow.LastTaughtDate)) {
+      tRow.LastTaughtDate = dateIso;
+    }
+    if (!tRow._classMap[cid]) {
+      tRow._classMap[cid] = {
+        ClassID: cid,
+        ClassName: String(cls.ClassName || cid),
+        TotalCourseSessions: parseInt(cls.TotalSessions, 10) || 16,
+        SessionsTaught: 0,
+        TotalHours: 0,
+      };
+    }
+    tRow._classMap[cid].SessionsTaught++;
+    tRow._classMap[cid].TotalHours = Math.round((tRow._classMap[cid].TotalHours + durationHours) * 100) / 100;
+
+    // Cộng dồn theo lớp
+    if (!classAgg[cid]) {
+      classAgg[cid] = {
+        ClassID: cid,
+        ClassName: String(cls.ClassName || cid),
+        Course: String(cls.Course || '').trim(),
+        Schedule: String(cls.Schedule || '').trim(),
+        Room: String(cls.Room || '').trim(),
+        Status: String(cls.Status || 'ACTIVE').toUpperCase(),
+        TeacherID: teacherId,
+        TeacherName: teacherName,
+        TotalCourseSessions: parseInt(cls.TotalSessions, 10) || 16,
+        StudentCount: activeCountByClass[cid] || 0,
+        SessionsTaught: 0,
+        TotalHours: 0,
+        LastTaughtDate: '',
+      };
+    }
+    classAgg[cid].SessionsTaught++;
+    classAgg[cid].TotalHours = Math.round((classAgg[cid].TotalHours + durationHours) * 100) / 100;
+    if (dateIso && (!classAgg[cid].LastTaughtDate || dateIso > classAgg[cid].LastTaughtDate)) {
+      classAgg[cid].LastTaughtDate = dateIso;
+    }
+  });
+
+  // Sắp xếp danh sách buổi dạy mới nhất trước
+  sessionList.sort(function (a, b) {
+    if (a.DateIso !== b.DateIso) return a.DateIso < b.DateIso ? 1 : -1;
+    if (a.SessionNo !== b.SessionNo) return b.SessionNo - a.SessionNo;
+    return String(a.ClassName).localeCompare(String(b.ClassName));
+  });
+
+  const byTeacher = Object.keys(teacherAgg)
+    .map(function (uid) {
+      const t = teacherAgg[uid];
+      const breakdown = Object.keys(t._classMap).map(function (cid) {
+        return t._classMap[cid];
+      });
+      return {
+        TeacherID: t.TeacherID,
+        TeacherName: t.TeacherName,
+        Username: t.Username,
+        Position: t.Position,
+        Status: t.Status,
+        AssignedClassCount: t.AssignedClassCount,
+        AssignedClassNames: t.AssignedClassNames,
+        SessionsTaught: t.SessionsTaught,
+        TotalHours: t.TotalHours,
+        LastTaughtDate: formatIsoToVnDate_(t.LastTaughtDate) || '',
+        ClassesBreakdown: breakdown,
+      };
+    })
+    .sort(function (a, b) {
+      if (b.SessionsTaught !== a.SessionsTaught) return b.SessionsTaught - a.SessionsTaught;
+      return String(a.TeacherName).localeCompare(String(b.TeacherName));
+    });
+
+  const byClass = Object.keys(classAgg)
+    .map(function (cid) {
+      const c = classAgg[cid];
+      return Object.assign({}, c, {
+        LastTaughtDate: formatIsoToVnDate_(c.LastTaughtDate) || '',
+      });
+    })
+    .sort(function (a, b) {
+      if (b.SessionsTaught !== a.SessionsTaught) return b.SessionsTaught - a.SessionsTaught;
+      return String(a.ClassName).localeCompare(String(b.ClassName));
+    });
+
+  let totalHoursAll = 0;
+  const activeClassTaughtSet = {};
+  const activeTeacherTaughtSet = {};
+  sessionList.forEach(function (s) {
+    totalHoursAll += s.DurationHours || 0;
+    activeClassTaughtSet[s.ClassID] = true;
+    activeTeacherTaughtSet[s.TeacherID] = true;
+  });
+  totalHoursAll = Math.round(totalHoursAll * 100) / 100;
+
+  return {
+    monthFilter: targetMonth,
+    teacherFilter: effectiveTeacherId,
+    classFilter: targetClassId,
+    isAdmin: isAdmin,
+    summary: {
+      totalSessions: sessionList.length,
+      totalHours: totalHoursAll,
+      activeTeachersCount: Object.keys(activeTeacherTaughtSet).length,
+      activeClassesCount: Object.keys(activeClassTaughtSet).length,
+      avgAttendanceRate: totalMarkedSum > 0 ? Math.round((totalPresentSum / totalMarkedSum) * 100) : 0,
+    },
+    byTeacher: byTeacher,
+    byClass: byClass,
+    sessions: sessionList,
+  };
+}
+
+/**
+ * API lấy thống kê buổi dạy giáo viên (Admin xem toàn trung tâm; Giáo viên chỉ xem đúng của mình).
+ */
+function apiGetTeachingStats(token, monthFilter, teacherFilter, classFilter) {
+  const auth = requireAuth_(token);
+  if (!auth.ok) return auth;
+
+  return {
+    ok: true,
+    data: computeTeachingStats_(auth.user, monthFilter, teacherFilter, classFilter),
+  };
+}
 
 function apiGetDashboardData(token) {
   const auth = requireAuth_(token);
   if (!auth.ok) return auth;
 
   const today = Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const currentMonth = today.slice(0, 7);
   const classesRes = apiGetClasses(token);
   const allAllowedClasses = classesRes.ok ? classesRes.data : [];
   const activeClasses = allAllowedClasses.filter(function (c) {
@@ -92,10 +525,13 @@ function apiGetDashboardData(token) {
   const pendingResetCount =
     auth.user.Role === APP_CONFIG.ROLES.ADMIN ? getPendingResetRequests_().length : 0;
 
+  const monthTeaching = computeTeachingStats_(auth.user, currentMonth, '', '');
+
   return {
     ok: true,
     data: {
       today: today,
+      currentMonth: currentMonth,
       pendingResetCount: pendingResetCount,
       classes: allAllowedClasses,
       kpi: {
@@ -104,6 +540,8 @@ function apiGetDashboardData(token) {
         presentToday: presentToday + lateToday,
         lateToday: lateToday,
         absentToday: absentToday,
+        sessionsTaughtMonth: monthTeaching.summary.totalSessions,
+        hoursTaughtMonth: monthTeaching.summary.totalHours,
       },
       classSummary: classSummary,
     },
@@ -183,7 +621,7 @@ function buildWorkspaceData_(user) {
 
   if (!isAdmin) {
     classes = classes.filter(function (c) {
-      return String(c.TeacherID) === uid;
+      return isClassOwnedByUser_(c, user);
     });
   }
 
@@ -325,6 +763,11 @@ function buildWorkspaceData_(user) {
         sessionNo: s,
         date: autoItem ? autoItem.date : '',
         isoDate: autoItem ? autoItem.isoDate : '',
+        dayLabel: autoItem ? autoItem.dayLabel : '',
+        startTime: autoItem ? autoItem.startTime : '',
+        endTime: autoItem ? autoItem.endTime : '',
+        timeRange: autoItem ? autoItem.timeRange : '',
+        durationHours: autoItem ? autoItem.durationHours : 0,
         substitute: subMap[s] || '',
       };
     }
@@ -382,21 +825,71 @@ function buildWorkspaceData_(user) {
       })
     : [];
 
+  const currentMonth = today.slice(0, 7);
+  const preloaded = {
+    users: allUsers,
+    classes: allClasses,
+    students: allStudents,
+    sessions: allSessions,
+    attendance: allAttendance,
+  };
+  const teachingStats = computeTeachingStats_(user, currentMonth, '', '', preloaded);
+
+  // Đồng bộ thống kê buổi dạy & giờ dạy toàn bộ cho danh sách nhân viên (Admin)
+  const allTimeStats = isAdmin ? computeTeachingStats_(user, '', '', '', preloaded) : null;
+  const userStatsMap = {};
+  if (allTimeStats && Array.isArray(allTimeStats.byTeacher)) {
+    allTimeStats.byTeacher.forEach(function (t) {
+      userStatsMap[t.TeacherID] = {
+        sessions: t.SessionsTaught || 0,
+        hours: t.TotalHours || 0,
+      };
+    });
+  }
+
+  const classObjById = {};
+  const ownerClassIdsByTeacher = {};
+  allClasses.forEach(function (c) {
+    const cid = String(c.ClassID || '').trim();
+    const tid = String(c.TeacherID || '').trim();
+    if (!cid) return;
+    classObjById[cid] = c;
+    if (tid) {
+      if (!ownerClassIdsByTeacher[tid]) ownerClassIdsByTeacher[tid] = [];
+      ownerClassIdsByTeacher[tid].push(cid);
+    }
+  });
+
   const usersList = isAdmin
     ? allUsers.map(function (u) {
         const uId = String(u.UserID || '');
-        const assigned = classesByTeacher[uId] || [];
+        const uRole = String(u.Role || APP_CONFIG.ROLES.TEACHER).toUpperCase();
+        const explicitIds = parseAllowedClassIds_(u.AllowedClasses);
+        const ownedIds = ownerClassIdsByTeacher[uId] || [];
+        const mergedSet = {};
+        explicitIds.concat(ownedIds).forEach(function (cid) {
+          if (classObjById[cid]) mergedSet[cid] = true;
+        });
+        const allowedClassIds = Object.keys(mergedSet);
+        const assigned = allowedClassIds
+          .filter(function (cid) {
+            return String((classObjById[cid] && classObjById[cid].Status) || 'ACTIVE').toUpperCase() === 'ACTIVE';
+          })
+          .map(function (cid) {
+            return String((classObjById[cid] && classObjById[cid].ClassName) || cid);
+          });
         let email = String(u.Email || '').trim();
         if (!email && String(u.Username || '').indexOf('@') !== -1) {
           email = String(u.Username || '').trim();
         }
         let phone = String(u.Phone || '').trim();
         if (/^[1-9]\d{8}$/.test(phone)) phone = '0' + phone;
+        const stInfo = userStatsMap[uId] || { sessions: 0, hours: 0 };
         return {
           UserID: uId,
           Username: String(u.Username || ''),
           FullName: String(u.FullName || ''),
-          Role: String(u.Role || APP_CONFIG.ROLES.TEACHER).toUpperCase(),
+          Role: uRole,
           Status: normalizeUserStatus_(u.Status),
           Email: email,
           Phone: phone,
@@ -404,9 +897,11 @@ function buildWorkspaceData_(user) {
           Department: String(u.Department || '').trim(),
           JoinDate: String(u.JoinDate || '').trim(),
           Note: String(u.Note || '').trim(),
+          AllowedClassIds: uRole === APP_CONFIG.ROLES.ADMIN ? [] : allowedClassIds,
           AssignedClasses: assigned,
           ClassCount: assigned.length,
-          SessionsTaught: taughtSets[uId] ? Object.keys(taughtSets[uId]).length : 0,
+          SessionsTaught: stInfo.sessions,
+          HoursTaught: stInfo.hours,
         };
       })
     : [];
@@ -420,6 +915,7 @@ function buildWorkspaceData_(user) {
     serverTodayDisplay: todayDisplay,
     dashboard: {
       today: today,
+      currentMonth: currentMonth,
       pendingResetCount: resetRequests.length,
       classes: classes,
       kpi: {
@@ -428,6 +924,8 @@ function buildWorkspaceData_(user) {
         presentToday: presentToday + lateToday,
         lateToday: lateToday,
         absentToday: absentToday,
+        sessionsTaughtMonth: teachingStats.summary.totalSessions,
+        hoursTaughtMonth: teachingStats.summary.totalHours,
       },
       classSummary: classSummary,
     },
@@ -436,6 +934,7 @@ function buildWorkspaceData_(user) {
     students: studentsList,
     users: usersList,
     resetRequests: resetRequests,
+    teachingStats: teachingStats,
   };
 }
 
@@ -443,37 +942,18 @@ function buildWorkspaceData_(user) {
  * Gộp kiểm tra phiên đăng nhập + tải trọn gói không gian làm việc trong 1 lần gọi duy nhất.
  */
 function apiBootstrap(token) {
-  const user = getSessionUser_(token);
-  if (!user) {
-    return { ok: false, code: 'UNAUTHORIZED', error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.' };
-  }
-
   try {
     ensureUsersReady_();
-    const users = readTable_(APP_CONFIG.SHEETS.USERS);
-    const fresh = users.find(function (u) {
-      return String(u.UserID) === String(user.UserID);
-    });
-    if (fresh) {
-      const freshName = String(fresh.FullName || fresh.Username || user.FullName);
-      const freshRole = String(fresh.Role || user.Role).toUpperCase();
-      if (freshName !== user.FullName || freshRole !== user.Role) {
-        user.FullName = freshName;
-        user.Role = freshRole;
-        CacheService.getScriptCache().put(
-          sessionKey_(token),
-          JSON.stringify(user),
-          APP_CONFIG.SESSION_TTL_SECONDS
-        );
-      }
-    }
   } catch (_e) {}
+
+  const auth = requireAuth_(token);
+  if (!auth.ok) return auth;
 
   return {
     ok: true,
     data: {
-      user: user,
-      workspace: buildWorkspaceData_(user),
+      user: auth.user,
+      workspace: buildWorkspaceData_(auth.user),
     },
   };
 }
@@ -481,6 +961,17 @@ function apiBootstrap(token) {
 function apiGetAttendanceBoard(token, classId, dateStr) {
   const auth = requireAuth_(token);
   if (!auth.ok) return auth;
+
+  const cid = String(classId || '').trim();
+  const cls = readTable_(APP_CONFIG.SHEETS.CLASSES).find(function (c) {
+    return String(c.ClassID) === cid;
+  });
+  if (!cls) {
+    return { ok: false, error: 'Không tìm thấy lớp học.' };
+  }
+  if (!isClassOwnedByUser_(cls, auth.user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Bạn chỉ có thể xem điểm danh lớp mình phụ trách.' };
+  }
 
   const targetDate = dateStr || Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
   const students = readTable_(APP_CONFIG.SHEETS.STUDENTS).filter(function (s) {
@@ -535,24 +1026,35 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
   const batchCls = readTable_(APP_CONFIG.SHEETS.CLASSES).find(function (c) {
     return String(c.ClassID) === String(classId);
   });
-  if (batchCls) {
-    const batchAuto = generateClassSessionSchedule_(
-      batchCls.OpeningDate,
-      batchCls.Schedule,
-      parseInt(batchCls.TotalSessions, 10) || 16
-    );
-    if (!batchAuto.configured) {
-      return { ok: false, error: 'Lớp học chưa có Ngày khai giảng và lịch học — chưa thể điểm danh.' };
+  if (!batchCls) {
+    return { ok: false, error: 'Không tìm thấy lớp học.' };
+  }
+  if (!isClassOwnedByUser_(batchCls, auth.user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Bạn chỉ có thể điểm danh lớp mình phụ trách.' };
+  }
+  if (String(batchCls.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+    return { ok: false, error: 'Lớp học này đã đóng sổ — không thể điểm danh thêm.' };
+  }
+
+  const batchAuto = generateClassSessionSchedule_(
+    batchCls.OpeningDate,
+    batchCls.Schedule,
+    parseInt(batchCls.TotalSessions, 10) || 16
+  );
+  if (!batchAuto.configured) {
+    return { ok: false, error: 'Lớp học chưa có Ngày khai giảng và lịch học — chưa thể điểm danh.' };
+  }
+  let matchedSessionNo = 0;
+  Object.keys(batchAuto.sessions).forEach(function (k) {
+    if (batchAuto.sessions[k] && batchAuto.sessions[k].isoDate === todayIsoCheck) {
+      matchedSessionNo = parseInt(k, 10);
     }
-    const hasTodayMatch = Object.keys(batchAuto.sessions).some(function (k) {
-      return batchAuto.sessions[k] && batchAuto.sessions[k].isoDate === todayIsoCheck;
-    });
-    if (!hasTodayMatch) {
-      return {
-        ok: false,
-        error: 'Hôm nay không trùng buổi học nào trong lịch của lớp (' + batchAuto.scheduleLabel + '). Không thể điểm danh.',
-      };
-    }
+  });
+  if (!matchedSessionNo) {
+    return {
+      ok: false,
+      error: 'Hôm nay không trùng buổi học nào trong lịch của lớp (' + batchAuto.scheduleLabel + '). Không thể điểm danh.',
+    };
   }
 
   const lock = LockService.getScriptLock();
@@ -586,6 +1088,9 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
         updateCellByRow_(APP_CONFIG.SHEETS.ATTENDANCE, rowIdx, 'Note', note);
         updateCellByRow_(APP_CONFIG.SHEETS.ATTENDANCE, rowIdx, 'MarkedBy', auth.user.UserID);
         updateCellByRow_(APP_CONFIG.SHEETS.ATTENDANCE, rowIdx, 'Timestamp', nowStr);
+        if (matchedSessionNo > 0) {
+          updateCellByRow_(APP_CONFIG.SHEETS.ATTENDANCE, rowIdx, 'SessionNo', matchedSessionNo);
+        }
       } else {
         appendRecord_(APP_CONFIG.SHEETS.ATTENDANCE, {
           AttendanceID: generateId_('ATT'),
@@ -596,9 +1101,35 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
           Note: note,
           MarkedBy: auth.user.UserID,
           Timestamp: nowStr,
+          SessionNo: matchedSessionNo || '',
         });
       }
     });
+
+    // Tự động ghi nhận buổi dạy cho giáo viên phụ trách lớp khi hoàn tất điểm danh
+    if (matchedSessionNo > 0) {
+      const autoItem = batchAuto.sessions[matchedSessionNo] || {};
+      const classTeacherId = String(batchCls.TeacherID || '').trim() || String(auth.user.UserID || '');
+      upsertRecordsBatch_(
+        APP_CONFIG.SHEETS.CLASS_SESSIONS,
+        function (r) {
+          return String(r.SessionKey || '').trim();
+        },
+        [
+          {
+            SessionKey: String(classId) + '::S' + matchedSessionNo,
+            ClassID: String(classId),
+            SessionNo: matchedSessionNo,
+            SessionDate: autoItem.date ? "'" + autoItem.date : '',
+            TeacherID: classTeacherId,
+            TimeSlot: autoItem.timeRange || '',
+            DurationHours: autoItem.durationHours || 0,
+            UpdatedBy: auth.user.UserID,
+            UpdatedAt: nowStr,
+          },
+        ]
+      );
+    }
 
     return {
       ok: true,
@@ -632,11 +1163,8 @@ function apiGetAttendanceGrid(token, classId) {
     return { ok: false, error: 'Không tìm thấy lớp học.' };
   }
 
-  if (
-    auth.user.Role === APP_CONFIG.ROLES.TEACHER &&
-    String(cls.TeacherID) !== String(auth.user.UserID)
-  ) {
-    return { ok: false, error: 'Bạn không phụ trách lớp học này.' };
+  if (!isClassOwnedByUser_(cls, auth.user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Bạn không phụ trách lớp học này.' };
   }
 
   const users = readTable_(APP_CONFIG.SHEETS.USERS);
@@ -666,6 +1194,11 @@ function apiGetAttendanceGrid(token, classId) {
       sessionNo: s,
       date: autoItem ? autoItem.date : '',
       isoDate: autoItem ? autoItem.isoDate : '',
+      dayLabel: autoItem ? autoItem.dayLabel : '',
+      startTime: autoItem ? autoItem.startTime : '',
+      endTime: autoItem ? autoItem.endTime : '',
+      timeRange: autoItem ? autoItem.timeRange : '',
+      durationHours: autoItem ? autoItem.durationHours : 0,
       substitute: subMap[s] || '',
     };
   }
@@ -773,11 +1306,8 @@ function apiSaveAttendanceGrid(token, payload) {
   if (!cls) {
     return { ok: false, error: 'Không tìm thấy lớp học.' };
   }
-  if (
-    auth.user.Role === APP_CONFIG.ROLES.TEACHER &&
-    String(cls.TeacherID) !== String(auth.user.UserID)
-  ) {
-    return { ok: false, error: 'Bạn chỉ có thể điểm danh lớp mình phụ trách.' };
+  if (!isClassOwnedByUser_(cls, auth.user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Bạn chỉ có thể điểm danh lớp mình phụ trách.' };
   }
 
   if (String(cls.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
@@ -856,15 +1386,34 @@ function apiSaveAttendanceGrid(token, payload) {
       }
     }
 
-    // 1. Lưu thông tin GV dạy thay (ngày học luôn lấy chuẩn từ lịch tự động tính, không cho nhập tay lệch lịch)
+    const classTeacherId = String(cls.TeacherID || '').trim() || String(auth.user.UserID || '');
+
+    // Kiểm tra học viên thuộc đúng lớp (chống sửa chéo lớp)
+    const classStudentIds = {};
+    readTable_(APP_CONFIG.SHEETS.STUDENTS).forEach(function (st) {
+      if (String(st.ClassID || '').trim() === cid) {
+        classStudentIds[String(st.StudentID || '').trim()] = true;
+      }
+    });
+
+    // 1. Lưu thông tin GV dạy thay + ghi nhận buổi dạy cho GV phụ trách lớp (ngày & giờ lấy chuẩn từ lịch tự động tính)
+    const sessionUpsertMap = {};
+    const existingClassSessions = {};
+    readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS).forEach(function (r) {
+      if (String(r.ClassID) === cid) {
+        const sNum = parseInt(r.SessionNo, 10);
+        if (!isNaN(sNum)) existingClassSessions[sNum] = r;
+      }
+    });
+
     if (sessionsInput.length > 0) {
-      const sessionRecords = [];
       sessionsInput.forEach(function (s) {
         const sno = parseInt(s.sessionNo, 10);
         if (isNaN(sno) || sno < 1 || sno > totalSessions) return;
         const autoItem = autoSched.configured ? autoSched.sessions[sno] : null;
         if (!isAdmin && (!autoItem || autoItem.isoDate !== todayIso)) return;
-        sessionRecords.push({
+        const prev = existingClassSessions[sno] || {};
+        sessionUpsertMap[sno] = {
           SessionKey: cid + '::S' + sno,
           ClassID: cid,
           SessionNo: sno,
@@ -872,69 +1421,140 @@ function apiSaveAttendanceGrid(token, payload) {
           SubstituteTeacher: String(s.substitute || '').trim(),
           UpdatedBy: auth.user.UserID,
           UpdatedAt: nowStr,
-        });
+          TeacherID: String(prev.TeacherID || '').trim() || classTeacherId,
+          TimeSlot: autoItem ? autoItem.timeRange || '' : '',
+          DurationHours: autoItem ? autoItem.durationHours || 0 : 0,
+        };
       });
-      if (sessionRecords.length > 0) {
-        upsertRecordsBatch_(
-          APP_CONFIG.SHEETS.CLASS_SESSIONS,
-          function (r) {
-            return String(r.SessionKey || '').trim();
-          },
-          sessionRecords
-        );
-      }
     }
 
-    // 2. Lưu các ô điểm danh thay đổi vào ATTENDANCE
+    // 2. Lưu các ô điểm danh thay đổi vào ATTENDANCE và tự động ghi nhận buổi dạy cho GV của lớp
+    const recordedSessionNos = [];
     if (cellsInput.length > 0) {
-      const attRecords = cellsInput.map(function (c) {
+      const attRecords = [];
+      const touchedTaughtSessions = {};
+      cellsInput.forEach(function (c) {
         const sno = parseInt(c.sessionNo, 10);
         const sid = String(c.studentId || '').trim();
+        if (!sid || isNaN(sno) || sno < 1 || sno > totalSessions) return;
+        if (!isAdmin && !classStudentIds[sid]) return;
+        const stVal = String(c.status || '').trim();
         const autoItem = autoSched.configured ? autoSched.sessions[sno] : null;
-        return {
+        attRecords.push({
           AttendanceID: generateId_('ATT'),
           Date: autoItem ? autoItem.isoDate : '',
           ClassID: cid,
           StudentID: sid,
-          Status: String(c.status || '').trim(),
+          Status: stVal,
           Note: '',
           MarkedBy: auth.user.UserID,
           Timestamp: nowStr,
           SessionNo: sno,
-        };
+        });
+        if (stVal) {
+          touchedTaughtSessions[sno] = true;
+        }
       });
 
+      if (attRecords.length > 0) {
+        upsertRecordsBatch_(
+          APP_CONFIG.SHEETS.ATTENDANCE,
+          function (r) {
+            const sno = parseInt(r.SessionNo, 10);
+            if (!r.ClassID || !r.StudentID || isNaN(sno)) return '';
+            return String(r.ClassID) + '::S' + sno + '::' + String(r.StudentID);
+          },
+          attRecords
+        );
+      }
+
+      Object.keys(touchedTaughtSessions).forEach(function (snoStr) {
+        const sno = parseInt(snoStr, 10);
+        recordedSessionNos.push(sno);
+        const autoItem = autoSched.configured ? autoSched.sessions[sno] : null;
+        const prev = existingClassSessions[sno] || {};
+        if (!sessionUpsertMap[sno]) {
+          sessionUpsertMap[sno] = {
+            SessionKey: cid + '::S' + sno,
+            ClassID: cid,
+            SessionNo: sno,
+            SessionDate: autoItem ? "'" + autoItem.date : '',
+            SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+            UpdatedBy: auth.user.UserID,
+            UpdatedAt: nowStr,
+            TeacherID: classTeacherId,
+            TimeSlot: autoItem ? autoItem.timeRange || '' : '',
+            DurationHours: autoItem ? autoItem.durationHours || 0 : 0,
+          };
+        } else {
+          sessionUpsertMap[sno].TeacherID = classTeacherId;
+        }
+      });
+    }
+
+    const sessionRecordsToSave = Object.keys(sessionUpsertMap).map(function (k) {
+      return sessionUpsertMap[k];
+    });
+    if (sessionRecordsToSave.length > 0) {
       upsertRecordsBatch_(
-        APP_CONFIG.SHEETS.ATTENDANCE,
+        APP_CONFIG.SHEETS.CLASS_SESSIONS,
         function (r) {
-          const sno = parseInt(r.SessionNo, 10);
-          if (!r.ClassID || !r.StudentID || isNaN(sno)) return '';
-          return String(r.ClassID) + '::S' + sno + '::' + String(r.StudentID);
+          return String(r.SessionKey || '').trim();
         },
-        attRecords
+        sessionRecordsToSave
       );
     }
 
     // 3. Lưu ghi chú từng học viên (cột NOTE) vào STUDENT_COURSE_NOTES
     if (notesInput.length > 0) {
-      const noteRecords = notesInput.map(function (n) {
+      const noteRecords = [];
+      notesInput.forEach(function (n) {
         const sid = String(n.studentId || '').trim();
-        return {
+        if (!sid) return;
+        if (!isAdmin && !classStudentIds[sid]) return;
+        noteRecords.push({
           NoteKey: cid + '::' + sid,
           ClassID: cid,
           StudentID: sid,
           Note: String(n.note || '').trim(),
           UpdatedBy: auth.user.UserID,
           UpdatedAt: nowStr,
-        };
+        });
       });
-      upsertRecordsBatch_(
-        APP_CONFIG.SHEETS.STUDENT_COURSE_NOTES,
-        function (r) {
-          return String(r.NoteKey || '').trim();
-        },
-        noteRecords
-      );
+      if (noteRecords.length > 0) {
+        upsertRecordsBatch_(
+          APP_CONFIG.SHEETS.STUDENT_COURSE_NOTES,
+          function (r) {
+            return String(r.NoteKey || '').trim();
+          },
+          noteRecords
+        );
+      }
+    }
+
+    // 4. Tính nhanh số buổi dạy tháng hiện tại của giáo viên phụ trách lớp để phản hồi tức thì
+    let teachingFeedback = null;
+    if (recordedSessionNos.length > 0 && classTeacherId) {
+      try {
+        const curMonth = todayIso.slice(0, 7);
+        const teacherStats = computeTeachingStats_(
+          { UserID: classTeacherId, Role: APP_CONFIG.ROLES.ADMIN },
+          curMonth,
+          classTeacherId,
+          ''
+        );
+        const tInfo = teacherStats.byTeacher.find(function (t) {
+          return String(t.TeacherID) === String(classTeacherId);
+        });
+        teachingFeedback = {
+          teacherId: classTeacherId,
+          teacherName: tInfo ? tInfo.TeacherName : '',
+          month: curMonth,
+          monthSessions: teacherStats.summary.totalSessions,
+          monthHours: teacherStats.summary.totalHours,
+          recordedSessionNos: recordedSessionNos,
+        };
+      } catch (_e) {}
     }
 
     return {
@@ -944,6 +1564,7 @@ function apiSaveAttendanceGrid(token, payload) {
         savedSessions: sessionsInput.length,
         savedNotes: notesInput.length,
         timestamp: nowStr,
+        teachingFeedback: teachingFeedback,
       },
     };
   } finally {

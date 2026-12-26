@@ -37,9 +37,9 @@
           <i class="bi bi-easel2-fill"></i>
         </div>
         <div>
-          <div class="stat-card__label">Lớp hoạt động</div>
+          <div id="kpi-classes-label" class="stat-card__label">Lớp hoạt động</div>
           <div id="kpi-classes" class="stat-card__value">—</div>
-          <div class="stat-card__hint">Trong phạm vi quản lý</div>
+          <div id="kpi-classes-hint" class="stat-card__hint">Trong phạm vi quản lý</div>
         </div>
       </div>
 
@@ -62,6 +62,17 @@
           <div class="stat-card__label">Vắng hôm nay</div>
           <div id="kpi-absent" class="stat-card__value">—</div>
           <div class="stat-card__hint">Vắng có phép & không phép</div>
+        </div>
+      </div>
+
+      <div class="stat-card" style="cursor: pointer;" onclick="App.showPage('teaching-stats')" title="Xem chi tiết thống kê buổi dạy">
+        <div class="stat-card__icon stat-card__icon--brand">
+          <i class="bi bi-journal-check"></i>
+        </div>
+        <div>
+          <div id="kpi-taught-label" class="stat-card__label">Buổi dạy tháng này</div>
+          <div id="kpi-taught" class="stat-card__value">—</div>
+          <div id="kpi-taught-hint" class="stat-card__hint">Bấm để xem chi tiết</div>
         </div>
       </div>
     </div>

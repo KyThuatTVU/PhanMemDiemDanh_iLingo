@@ -225,6 +225,204 @@ function formatWeekdayVn_(dayOfWeek, shortForm) {
   return shortForm ? short[dayOfWeek] : full[dayOfWeek];
 }
 
+function normalizeTimeHHMM_(hRaw, mRaw) {
+  const hh = parseInt(hRaw, 10);
+  const mm = mRaw !== undefined && mRaw !== '' ? parseInt(mRaw, 10) : 0;
+  if (isNaN(hh) || hh < 0 || hh > 23 || isNaN(mm) || mm < 0 || mm > 59) return '';
+  return ('0' + hh).slice(-2) + ':' + ('0' + mm).slice(-2);
+}
+
+function parseSingleDayToken_(tokenStr) {
+  const t = String(tokenStr || '').trim().toLowerCase();
+  if (!t) return -1;
+  if (/^(?:chủ\s*nhật|chu\s*nhat|cn|sun(?:day)?)$/.test(t)) return 0;
+  if (/^(?:thứ\s*hai|thu\s*hai|mon(?:day)?)$/.test(t)) return 1;
+  if (/^(?:thứ\s*ba|thu\s*ba|tue(?:sday)?)$/.test(t)) return 2;
+  if (/^(?:thứ\s*tư|thu\s*tu|wed(?:nesday)?)$/.test(t)) return 3;
+  if (/^(?:thứ\s*năm|thu\s*nam|thu(?:rsday)?)$/.test(t)) return 4;
+  if (/^(?:thứ\s*sáu|thu\s*sau|fri(?:day)?)$/.test(t)) return 5;
+  if (/^(?:thứ\s*bảy|thu\s*bay|sat(?:urday)?)$/.test(t)) return 6;
+  const numM = t.match(/^(?:thứ|thu|t)\s*([2-7])$/);
+  if (numM) return parseInt(numM[1], 10) - 1;
+  return -1;
+}
+
+function calcTimeRangeDurationHours_(startStr, endStr) {
+  const sm = String(startStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const em = String(endStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!sm || !em) return 0;
+  const sMin = parseInt(sm[1], 10) * 60 + parseInt(sm[2], 10);
+  const eMin = parseInt(em[1], 10) * 60 + parseInt(em[2], 10);
+  if (isNaN(sMin) || isNaN(eMin) || eMin <= sMin) return 0;
+  return Math.round(((eMin - sMin) / 60) * 100) / 100;
+}
+
+/**
+ * Phân tích khung giờ học riêng cho từng thứ trong tuần từ chuỗi Schedule.
+ * Hỗ trợ cả định dạng mới theo từng thứ ("T2 (17:30-19:00), T4 (18:00-19:30), CN (08:30-10:00)")
+ * lẫn định dạng cũ dùng chung khung giờ ("17:30 - 19:00 (T2, T4, T6)").
+ * Trả về map: { [dayOfWeek]: { start: 'HH:MM', end: 'HH:MM' } }
+ */
+function parseScheduleDayTimes_(scheduleStr) {
+  const raw = String(scheduleStr || '').trim();
+  const result = {};
+  if (!raw) return result;
+
+  const weekdays = parseScheduleWeekdays_(raw);
+  const perDayRe =
+    /(chủ\s*nhật|chu\s*nhat|\bcn\b|sun(?:day)?|thứ\s*hai|thu\s*hai|mon(?:day)?|thứ\s*ba|thu\s*ba|tue(?:sday)?|thứ\s*tư|thu\s*tu|wed(?:nesday)?|thứ\s*năm|thu\s*nam|thu(?:rsday)?|thứ\s*sáu|thu\s*sau|fri(?:day)?|thứ\s*bảy|thu\s*bay|sat(?:urday)?|(?:thứ|thu|t)\s*[2-7](?!\d))\s*(?::|\(|-)?\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})(?:\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2}))?\s*\)?/gi;
+
+  let matchedPerDay = 0;
+  let m;
+  while ((m = perDayRe.exec(raw)) !== null) {
+    const dow = parseSingleDayToken_(m[1]);
+    if (dow === -1) continue;
+    const start = normalizeTimeHHMM_(m[2], m[3]);
+    const end = m[4] !== undefined ? normalizeTimeHHMM_(m[4], m[5]) : '';
+    result[dow] = { start: start, end: end };
+    matchedPerDay++;
+  }
+
+  let fallback = { start: '', end: '' };
+  if (matchedPerDay === 0) {
+    const rangeM = raw.match(/(\d{1,2})\s*[:hg]\s*(\d{0,2})\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})/i);
+    if (rangeM) {
+      fallback = {
+        start: normalizeTimeHHMM_(rangeM[1], rangeM[2]),
+        end: normalizeTimeHHMM_(rangeM[3], rangeM[4]),
+      };
+    } else {
+      const singleM = raw.match(/(\d{1,2})\s*[:hg]\s*(\d{0,2})/i);
+      if (singleM) {
+        fallback = { start: normalizeTimeHHMM_(singleM[1], singleM[2]), end: '' };
+      }
+    }
+  }
+
+  weekdays.forEach(function (d) {
+    if (!result[d]) {
+      result[d] = matchedPerDay === 0 ? { start: fallback.start, end: fallback.end } : { start: '', end: '' };
+    }
+  });
+
+  return result;
+}
+
+/**
+ * Định dạng chuỗi lịch học chuẩn từ danh sách thứ và map giờ theo từng thứ.
+ * Nếu các thứ có giờ giống hệt nhau: "17:30 - 19:00 (T2, T4, T6)".
+ * Nếu mỗi thứ có giờ khác nhau: "T2 (17:30-19:00), T4 (18:00-19:30), CN (08:30-10:00)".
+ */
+function formatScheduleFromDayTimes_(weekdays, dayTimesMap) {
+  const days = (Array.isArray(weekdays) ? weekdays : [])
+    .map(function (d) {
+      return parseInt(d, 10);
+    })
+    .filter(function (d) {
+      return !isNaN(d) && d >= 0 && d <= 6;
+    })
+    .sort(function (a, b) {
+      return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+    });
+
+  if (days.length === 0) return '';
+  const map = dayTimesMap || {};
+
+  const slots = days.map(function (d) {
+    const item = map[d] || map[String(d)] || {};
+    const st = String(item.start || '').trim();
+    const en = String(item.end || '').trim();
+    const timeStr = st && en ? st + '-' + en : st || en || '';
+    return {
+      day: d,
+      label: formatWeekdayVn_(d, true),
+      start: st,
+      end: en,
+      timeStr: timeStr,
+    };
+  });
+
+  const nonEmptyTimes = slots.map(function (s) {
+    return s.timeStr;
+  });
+  const allEmpty = nonEmptyTimes.every(function (t) {
+    return !t;
+  });
+  if (allEmpty) {
+    return slots
+      .map(function (s) {
+        return s.label;
+      })
+      .join(', ');
+  }
+
+  const firstTime = slots[0].timeStr;
+  const allSame =
+    slots.length > 1 &&
+    !!firstTime &&
+    slots.every(function (s) {
+      return s.timeStr === firstTime;
+    });
+
+  if (allSame) {
+    const niceTime = slots[0].start && slots[0].end ? slots[0].start + ' - ' + slots[0].end : firstTime;
+    return (
+      niceTime +
+      ' (' +
+      slots
+        .map(function (s) {
+          return s.label;
+        })
+        .join(', ') +
+      ')'
+    );
+  }
+
+  return slots
+    .map(function (s) {
+      return s.timeStr ? s.label + ' (' + s.timeStr + ')' : s.label;
+    })
+    .join(', ');
+}
+
+function parseAllowedClassIds_(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .map(function (x) {
+        return String(x || '').trim();
+      })
+      .filter(Boolean);
+  }
+  return String(raw || '')
+    .split(/[,;|\s]+/)
+    .map(function (x) {
+      return x.trim();
+    })
+    .filter(Boolean);
+}
+
+/**
+ * Kiểm tra quyền truy cập lớp học của người dùng:
+ * - ADMIN được truy cập toàn bộ lớp.
+ * - Giáo viên / Trợ giảng chỉ được truy cập đúng các lớp được phân quyền (AllowedClasses hoặc TeacherID của lớp).
+ */
+function isClassOwnedByUser_(cls, user) {
+  if (!cls || !user) return false;
+  const role = String(user.Role || '').trim().toUpperCase();
+  if (role === APP_CONFIG.ROLES.ADMIN) return true;
+
+  const cid = String(cls.ClassID || '').trim();
+  const allowedList = parseAllowedClassIds_(user.AllowedClasses);
+  if (cid && allowedList.indexOf(cid) !== -1) return true;
+
+  const tid = String(cls.TeacherID || '').trim().toLowerCase();
+  if (!tid) return false;
+
+  const uid = String(user.UserID || '').trim().toLowerCase();
+  const uname = String(user.Username || '').trim().toLowerCase();
+  return tid === uid || (!!uname && tid === uname);
+}
+
 /**
  * Kiểm tra một ngày yyyy-MM-dd có khớp thứ trong lịch học của lớp hay không.
  */
@@ -304,6 +502,7 @@ function generateClassSessionSchedule_(openingDateStr, scheduleStr, totalSession
   const total = Math.max(1, parseInt(totalSessions, 10) || 16);
   const startIso = parseOpeningStartIso_(openingDateStr);
   const weekdays = parseScheduleWeekdays_(scheduleStr);
+  const dayTimes = parseScheduleDayTimes_(scheduleStr);
   const scheduleLabel = weekdays
     .map(function (d) {
       return formatWeekdayVn_(d, true);
@@ -317,6 +516,7 @@ function generateClassSessionSchedule_(openingDateStr, scheduleStr, totalSession
       endIso: '',
       displayRange: '',
       weekdays: weekdays,
+      dayTimes: dayTimes,
       scheduleLabel: scheduleLabel,
       sessions: {},
     };
@@ -343,10 +543,20 @@ function generateClassSessionSchedule_(openingDateStr, scheduleStr, totalSession
       const iso = y + '-' + m + '-' + d;
       if (!firstSessionIso) firstSessionIso = iso;
       lastSessionIso = iso;
+      const slot = dayTimes[dow] || { start: '', end: '' };
+      const startTime = slot.start || '';
+      const endTime = slot.end || '';
+      const timeRange = startTime && endTime ? startTime + '-' + endTime : startTime || endTime || '';
       sessions[count] = {
         sessionNo: count,
         isoDate: iso,
         date: d + '/' + m,
+        dayOfWeek: dow,
+        dayLabel: formatWeekdayVn_(dow, true),
+        startTime: startTime,
+        endTime: endTime,
+        timeRange: timeRange,
+        durationHours: calcTimeRangeDurationHours_(startTime, endTime),
       };
     }
     cursor.setUTCDate(cursor.getUTCDate() + 1);
@@ -364,6 +574,7 @@ function generateClassSessionSchedule_(openingDateStr, scheduleStr, totalSession
     endIso: lastSessionIso,
     displayRange: displayRange,
     weekdays: weekdays,
+    dayTimes: dayTimes,
     scheduleLabel: scheduleLabel,
     sessions: sessions,
   };

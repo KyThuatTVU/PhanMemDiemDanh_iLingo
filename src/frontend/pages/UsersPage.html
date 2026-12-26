@@ -270,7 +270,7 @@
 
           <div class="span-4">
             <label class="form-label" for="uf-role">Quyền phần mềm</label>
-            <select id="uf-role" class="form-select">
+            <select id="uf-role" class="form-select" onchange="App.toggleUserClassesSection()">
               <option value="TEACHER">Giáo viên</option>
               <option value="ADMIN">Quản trị viên</option>
             </select>
@@ -288,6 +288,28 @@
           <div class="span-4">
             <label class="form-label" for="uf-joindate">Ngày vào làm</label>
             <input id="uf-joindate" class="form-control" type="date" />
+          </div>
+
+          <div id="uf-classes-wrap" class="span-12">
+            <div class="user-classes-box">
+              <div class="user-classes-box__head">
+                <div>
+                  <label class="form-label" style="margin-bottom: 2px;">Phân quyền lớp được truy cập</label>
+                  <div class="user-classes-box__hint">
+                    Khi đăng nhập, nhân viên này chỉ xem và điểm danh đúng các lớp được tích chọn dưới đây.
+                  </div>
+                </div>
+                <span id="uf-classes-count" class="badge-hk badge-hk--brand">0 lớp</span>
+              </div>
+              <div id="uf-classes-list" class="user-classes-list"></div>
+            </div>
+          </div>
+
+          <div id="uf-admin-all-note" class="span-12 hidden">
+            <div class="schedule-preview-box">
+              <i class="bi bi-shield-fill-check" style="margin-right: 5px;"></i>
+              <strong>Quản trị viên</strong> có toàn quyền xem và quản lý tất cả các lớp học trong trung tâm.
+            </div>
           </div>
 
           <div id="uf-password-wrap" class="span-12">

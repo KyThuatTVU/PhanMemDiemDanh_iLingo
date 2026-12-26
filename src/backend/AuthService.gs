@@ -24,6 +24,7 @@ function createSession_(userObj) {
     Username: String(userObj.Username),
     FullName: String(userObj.FullName || userObj.Username),
     Role: String(userObj.Role || APP_CONFIG.ROLES.TEACHER).toUpperCase(),
+    AllowedClasses: parseAllowedClassIds_(userObj.AllowedClasses),
     loginAt: Utilities.formatDate(
       new Date(),
       APP_CONFIG.TIMEZONE,
@@ -51,13 +52,49 @@ function getSessionUser_(token) {
 }
 
 /**
- * Hàm bảo vệ API: yêu cầu token hợp lệ và (tuỳ chọn) đúng vai trò.
+ * Hàm bảo vệ API: yêu cầu token hợp lệ, kiểm tra trạng thái tài khoản/quyền mới nhất trong USERS và (tuỳ chọn) đúng vai trò.
  */
 function requireAuth_(token, allowedRoles) {
   const user = getSessionUser_(token);
   if (!user) {
     return { ok: false, code: 'UNAUTHORIZED', error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' };
   }
+
+  // Đồng bộ trực tiếp trạng thái & vai trò từ bảng USERS (đọc từ cache RAM/CacheService rất nhanh)
+  // để khi Quản lý khóa tài khoản hoặc đổi quyền thì có hiệu lực ngay lập tức.
+  try {
+    const users = readTable_(APP_CONFIG.SHEETS.USERS);
+    const live = users.find(function (u) {
+      return String(u.UserID || '').trim() === String(user.UserID || '').trim();
+    });
+    if (!live || String(live.Status || 'ACTIVE').trim().toUpperCase() !== 'ACTIVE') {
+      CacheService.getScriptCache().remove(sessionKey_(token));
+      return {
+        ok: false,
+        code: 'UNAUTHORIZED',
+        error: 'Tài khoản của bạn đã tạm nghỉ hoặc bị khóa. Vui lòng liên hệ quản lý trung tâm.',
+      };
+    }
+    const liveRole = String(live.Role || APP_CONFIG.ROLES.TEACHER).trim().toUpperCase();
+    const liveName = String(live.FullName || live.Username || user.FullName);
+    const liveAllowed = parseAllowedClassIds_(live.AllowedClasses);
+    const prevAllowed = parseAllowedClassIds_(user.AllowedClasses);
+    if (
+      liveRole !== user.Role ||
+      liveName !== user.FullName ||
+      liveAllowed.join(',') !== prevAllowed.join(',')
+    ) {
+      user.Role = liveRole;
+      user.FullName = liveName;
+      user.AllowedClasses = liveAllowed;
+      CacheService.getScriptCache().put(
+        sessionKey_(token),
+        JSON.stringify(user),
+        APP_CONFIG.SESSION_TTL_SECONDS
+      );
+    }
+  } catch (_e) {}
+
   if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
     if (allowedRoles.indexOf(user.Role) === -1) {
       return { ok: false, code: 'FORBIDDEN', error: 'Bạn không có quyền thực hiện thao tác này.' };

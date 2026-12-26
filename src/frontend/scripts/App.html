@@ -22,7 +22,10 @@
       attendanceDirty: false,
       gridData: null,
       gridCache: {},
-      loadedAt: { overview: 0, classes: 0, students: 0, users: 0 },
+      teachingStats: null,
+      teachingStatsKey: '',
+      formDayTimes: { cf: {}, pc: {}, cm: {} },
+      loadedAt: { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0 },
       serverTodayIso: '',
       serverTodayShort: '',
       serverTodayDisplay: '',
@@ -163,12 +166,45 @@
       }
 
       if (ws.grids && typeof ws.grids === 'object') {
+        const allowedIds = new Set((this.state.classes || []).map((c) => String(c.ClassID)));
+        // Xóa bỏ các lớp cũ khỏi cache nếu giáo viên không còn được phân công
+        Object.keys(this.state.gridCache || {}).forEach((cid) => {
+          if (!allowedIds.has(String(cid))) {
+            delete this.state.gridCache[cid];
+          }
+        });
         Object.keys(ws.grids).forEach((cid) => {
           if (preserveDirtyGrid && this.state.attendanceDirty && cid === this.state.selectedClassId) {
             return;
           }
           this.state.gridCache[cid] = { data: ws.grids[cid], ts: now };
         });
+        if (this.state.selectedClassId && !allowedIds.has(String(this.state.selectedClassId))) {
+          const firstActive = (this.state.classes || []).find(
+            (c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+          );
+          this.state.selectedClassId = firstActive
+            ? firstActive.ClassID
+            : (this.state.classes[0] ? this.state.classes[0].ClassID : '');
+          this.state.gridData = null;
+        }
+      }
+
+      if (ws.teachingStats && typeof ws.teachingStats === 'object') {
+        const tsMonth = ws.teachingStats.monthFilter || '';
+        const tsTeacher = ws.teachingStats.teacherFilter || '';
+        const tsClass = ws.teachingStats.classFilter || '';
+        this.state.teachingStats = ws.teachingStats;
+        this.state.teachingStatsKey = `${tsMonth}|${tsTeacher}|${tsClass}`;
+        this.state.loadedAt.teachingStats = now;
+        const mEl = document.getElementById('ts-month-filter');
+        if (mEl && !mEl.dataset.userTouched && tsMonth) {
+          mEl.value = tsMonth;
+        }
+        if (this.state.currentPage === 'teaching-stats') {
+          this.populateTeachingStatsFilters();
+          this.renderTeachingStats();
+        }
       }
 
       if (this.state.user && this.state.user.Role === 'ADMIN') {
@@ -289,17 +325,52 @@
 
       this.renderUserHeader();
 
-      // Áp dụng phân quyền hiển thị trên Sidebar & Mobile Bottom Nav
+      // Áp dụng phân quyền hiển thị trên Sidebar, Mobile Bottom Nav & các nút thao tác
       document.querySelectorAll('[data-roles]').forEach((el) => {
         const roles = el.dataset.roles.split(',').map((r) => r.trim());
         el.classList.toggle('hidden', !roles.includes(user.Role));
       });
 
+      this.applyRoleScopedCopy();
+
+      const isTeacher = String(user.Role || '').toUpperCase() !== 'ADMIN';
       if (preloadedWorkspace) {
         this.applyWorkspaceData(preloadedWorkspace, false);
-        this.showPage('overview', true);
+        if (isTeacher && (this.state.classes || []).length > 0) {
+          // Giáo viên đăng nhập vào mở thẳng lớp mình phụ trách để điểm danh ngay
+          this.showPage('attendance');
+        } else {
+          this.showPage('overview', true);
+        }
       } else {
-        this.showPage('overview');
+        this.showPage(isTeacher ? 'attendance' : 'overview');
+      }
+    },
+
+    applyRoleScopedCopy() {
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const ovSub = document.getElementById('overview-subtitle');
+      if (ovSub) {
+        ovSub.textContent = isAdmin
+          ? 'Theo dõi sĩ số, tình hình đi học và số buổi dạy hằng ngày tại Trung tâm Ngoại ngữ iLINGO.'
+          : 'Theo dõi lớp học bạn phụ trách, sĩ số hôm nay và số buổi dạy của bạn.';
+      }
+      const clsLbl = document.getElementById('kpi-classes-label');
+      const clsHint = document.getElementById('kpi-classes-hint');
+      const taughtLbl = document.getElementById('kpi-taught-label');
+      if (clsLbl) clsLbl.textContent = isAdmin ? 'Lớp hoạt động' : 'Lớp tôi phụ trách';
+      if (clsHint) clsHint.textContent = isAdmin ? 'Toàn trung tâm' : 'Đúng lớp được phân công';
+      if (taughtLbl) taughtLbl.textContent = isAdmin ? 'Buổi dạy tháng này' : 'Buổi tôi dạy tháng này';
+
+      const tsTitle = document.getElementById('ts-page-title');
+      const tsSub = document.getElementById('ts-page-sub');
+      if (tsTitle) {
+        tsTitle.textContent = isAdmin ? 'Thống kê buổi dạy giáo viên' : 'Thống kê buổi dạy của tôi';
+      }
+      if (tsSub) {
+        tsSub.textContent = isAdmin
+          ? 'Tự động tổng hợp số buổi & số giờ giảng dạy của từng giáo viên ngay sau khi điểm danh lớp.'
+          : 'Tự động ghi nhận số buổi & số giờ bạn đã dạy mỗi khi hoàn tất điểm danh cho lớp của mình.';
       }
     },
 
@@ -322,6 +393,13 @@
       if (!this.state.user) {
         this.enterLoginView();
         return;
+      }
+
+      // Chặn tuyệt đối quyền truy cập trang chỉ dành cho Quản trị viên
+      const isAdmin = String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      if (!isAdmin && (pageName === 'students' || pageName === 'users')) {
+        this.toast('Bạn chỉ được phép xem và quản lý đúng lớp mình phụ trách.', 'warning');
+        pageName = 'attendance';
       }
 
       if (
@@ -354,6 +432,7 @@
       if (pageName === 'overview') this.loadOverview(false);
       else if (pageName === 'attendance') this.initAttendancePage();
       else if (pageName === 'classes') this.loadClasses(false);
+      else if (pageName === 'teaching-stats') this.initTeachingStatsPage();
       else if (pageName === 'students') this.loadStudents(false);
       else if (pageName === 'users') this.loadUsers(false);
     },
@@ -433,7 +512,10 @@
       this.state.selectedClassId = '';
       this.state.gridData = null;
       this.state.gridCache = {};
-      this.state.loadedAt = { overview: 0, classes: 0, students: 0, users: 0 };
+      this.state.teachingStats = null;
+      this.state.teachingStatsKey = '';
+      this.state.formDayTimes = { cf: {}, pc: {}, cm: {} };
+      this.state.loadedAt = { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0 };
       this.state.dirtyCells = {};
       this.state.dirtySessions = {};
       this.state.dirtyNotes = {};
@@ -585,6 +667,16 @@
       document.getElementById('kpi-classes').textContent = d.kpi.totalClasses;
       document.getElementById('kpi-present').textContent = d.kpi.presentToday;
       document.getElementById('kpi-absent').textContent = d.kpi.absentToday;
+      const taughtEl = document.getElementById('kpi-taught');
+      const taughtHintEl = document.getElementById('kpi-taught-hint');
+      if (taughtEl) {
+        taughtEl.textContent = d.kpi.sessionsTaughtMonth != null ? d.kpi.sessionsTaughtMonth : 0;
+      }
+      if (taughtHintEl) {
+        const hrs = d.kpi.hoursTaughtMonth || 0;
+        const mLabel = d.currentMonth ? `T${d.currentMonth.split('-')[1]}/${d.currentMonth.split('-')[0]}` : 'tháng này';
+        taughtHintEl.textContent = hrs > 0 ? `${hrs} giờ dạy • ${mLabel}` : `Xem chi tiết (${mLabel})`;
+      }
       document.getElementById('overview-date-badge').textContent = d.today;
       this.updateResetBadge(d.pendingResetCount || 0);
 
@@ -619,7 +711,10 @@
     renderOverviewClassList(list) {
       const box = document.getElementById('overview-class-list');
       if (!list || list.length === 0) {
-        box.innerHTML = '<div class="empty-state"><i class="bi bi-easel2"></i>Chưa có lớp học nào.</div>';
+        const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
+        box.innerHTML = isAdmin
+          ? '<div class="empty-state"><i class="bi bi-easel2"></i>Chưa có lớp học nào.</div>'
+          : '<div class="empty-state"><i class="bi bi-easel2"></i>Bạn chưa được phân công phụ trách lớp học nào. Vui lòng liên hệ Quản lý trung tâm.</div>';
         return;
       }
       box.innerHTML = list
@@ -726,6 +821,11 @@
       if (this.state.classes.length === 0) {
         await this.loadClasses(false);
       }
+      const allowedSet = new Set((this.state.classes || []).map((c) => String(c.ClassID)));
+      if (this.state.selectedClassId && !allowedSet.has(String(this.state.selectedClassId))) {
+        this.state.selectedClassId = '';
+        this.state.gridData = null;
+      }
       if (!this.state.selectedClassId && this.state.classes.length > 0) {
         const firstActive = this.state.classes.find(
           (c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
@@ -735,6 +835,19 @@
       this.renderClassPills();
       if (this.state.selectedClassId) {
         this.loadAttendanceGrid();
+      } else {
+        const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
+        const emptyMsg = isAdmin
+          ? 'Chưa có lớp học nào. Hãy thêm lớp trong mục Lớp học.'
+          : 'Bạn chưa được phân công phụ trách lớp học nào. Vui lòng liên hệ Quản lý trung tâm.';
+        const wrap = document.getElementById('att-grid-wrap');
+        const singleWrap = document.getElementById('att-single-wrap');
+        const banner = document.getElementById('att-today-banner');
+        const signBox = document.getElementById('att-sheet-sign');
+        if (banner) banner.classList.add('hidden');
+        if (signBox) signBox.classList.add('hidden');
+        if (wrap) wrap.innerHTML = `<div class="empty-state"><i class="bi bi-easel2"></i>${emptyMsg}</div>`;
+        if (singleWrap) singleWrap.innerHTML = `<div class="hk-card"><div class="empty-state"><i class="bi bi-easel2"></i>${emptyMsg}</div></div>`;
       }
     },
 
@@ -742,7 +855,8 @@
       const box = document.getElementById('att-class-pills');
       if (!box) return;
       if (this.state.classes.length === 0) {
-        box.innerHTML = '<span class="text-muted">Chưa có lớp học nào.</span>';
+        const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
+        box.innerHTML = `<span class="text-muted">${isAdmin ? 'Chưa có lớp học nào.' : 'Bạn chưa được phân công lớp học nào.'}</span>`;
         return;
       }
       const ordered = this.state.classes.slice().sort((a, b) => {
@@ -974,10 +1088,119 @@
       return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
     },
 
+    normalizeTimeHHMM(hRaw, mRaw) {
+      const hh = parseInt(hRaw, 10);
+      const mm = mRaw !== undefined && mRaw !== '' ? parseInt(mRaw, 10) : 0;
+      if (isNaN(hh) || hh < 0 || hh > 23 || isNaN(mm) || mm < 0 || mm > 59) return '';
+      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    },
+
+    parseSingleDayToken(tokenStr) {
+      const t = String(tokenStr || '').trim().toLowerCase();
+      if (!t) return -1;
+      if (/^(?:chủ\s*nhật|chu\s*nhat|cn|sun(?:day)?)$/.test(t)) return 0;
+      if (/^(?:thứ\s*hai|thu\s*hai|mon(?:day)?)$/.test(t)) return 1;
+      if (/^(?:thứ\s*ba|thu\s*ba|tue(?:sday)?)$/.test(t)) return 2;
+      if (/^(?:thứ\s*tư|thu\s*tu|wed(?:nesday)?)$/.test(t)) return 3;
+      if (/^(?:thứ\s*năm|thu\s*nam|thu(?:rsday)?)$/.test(t)) return 4;
+      if (/^(?:thứ\s*sáu|thu\s*sau|fri(?:day)?)$/.test(t)) return 5;
+      if (/^(?:thứ\s*bảy|thu\s*bay|sat(?:urday)?)$/.test(t)) return 6;
+      const numM = t.match(/^(?:thứ|thu|t)\s*([2-7])$/);
+      if (numM) return parseInt(numM[1], 10) - 1;
+      return -1;
+    },
+
+    calcTimeRangeDurationHours(startStr, endStr) {
+      const sm = String(startStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+      const em = String(endStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!sm || !em) return 0;
+      const sMin = parseInt(sm[1], 10) * 60 + parseInt(sm[2], 10);
+      const eMin = parseInt(em[1], 10) * 60 + parseInt(em[2], 10);
+      if (isNaN(sMin) || isNaN(eMin) || eMin <= sMin) return 0;
+      return Math.round(((eMin - sMin) / 60) * 100) / 100;
+    },
+
+    parseScheduleDayTimes(scheduleStr) {
+      const raw = String(scheduleStr || '').trim();
+      const result = {};
+      if (!raw) return result;
+
+      const weekdays = this.parseScheduleWeekdays(raw);
+      const perDayRe =
+        /(chủ\s*nhật|chu\s*nhat|\bcn\b|sun(?:day)?|thứ\s*hai|thu\s*hai|mon(?:day)?|thứ\s*ba|thu\s*ba|tue(?:sday)?|thứ\s*tư|thu\s*tu|wed(?:nesday)?|thứ\s*năm|thu\s*nam|thu(?:rsday)?|thứ\s*sáu|thu\s*sau|fri(?:day)?|thứ\s*bảy|thu\s*bay|sat(?:urday)?|(?:thứ|thu|t)\s*[2-7](?!\d))\s*(?::|\(|-)?\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})(?:\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2}))?\s*\)?/gi;
+
+      let matchedPerDay = 0;
+      let m;
+      while ((m = perDayRe.exec(raw)) !== null) {
+        const dow = this.parseSingleDayToken(m[1]);
+        if (dow === -1) continue;
+        const start = this.normalizeTimeHHMM(m[2], m[3]);
+        const end = m[4] !== undefined ? this.normalizeTimeHHMM(m[4], m[5]) : '';
+        result[dow] = { start, end };
+        matchedPerDay++;
+      }
+
+      const fallback = matchedPerDay === 0 ? this.extractTimeRangeFromSchedule(raw) : { start: '', end: '' };
+      weekdays.forEach((d) => {
+        if (!result[d]) {
+          result[d] = matchedPerDay === 0 ? { start: fallback.start, end: fallback.end } : { start: '', end: '' };
+        }
+      });
+      return result;
+    },
+
+    formatScheduleFromDayTimes(weekdays, dayTimesMap) {
+      const days = (Array.isArray(weekdays) ? weekdays : [])
+        .map((d) => parseInt(d, 10))
+        .filter((d) => !isNaN(d) && d >= 0 && d <= 6)
+        .sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
+
+      if (days.length === 0) return '';
+      const map = dayTimesMap || {};
+      const slots = days.map((d) => {
+        const item = map[d] || map[String(d)] || {};
+        const start = String(item.start || '').trim();
+        const end = String(item.end || '').trim();
+        const timeStr = start && end ? `${start}-${end}` : start || end || '';
+        return { day: d, label: this.formatWeekdayVn(d, true), start, end, timeStr };
+      });
+
+      if (slots.every((s) => !s.timeStr)) {
+        return slots.map((s) => s.label).join(', ');
+      }
+
+      const firstTime = slots[0].timeStr;
+      const allSame = slots.length > 1 && !!firstTime && slots.every((s) => s.timeStr === firstTime);
+      if (allSame) {
+        const niceTime = slots[0].start && slots[0].end ? `${slots[0].start} - ${slots[0].end}` : firstTime;
+        return `${niceTime} (${slots.map((s) => s.label).join(', ')})`;
+      }
+
+      return slots
+        .map((s) => (s.timeStr ? `${s.label} (${s.timeStr})` : s.label))
+        .join(', ');
+    },
+
+    renderScheduleChipsHtml(scheduleStr) {
+      const raw = String(scheduleStr || '').trim();
+      if (!raw) return '—';
+      const weekdays = this.parseScheduleWeekdays(raw);
+      if (weekdays.length === 0) return this.escapeHtml(raw);
+      const dtMap = this.parseScheduleDayTimes(raw);
+      const chips = weekdays.map((d) => {
+        const lbl = this.formatWeekdayVn(d, true);
+        const slot = dtMap[d] || {};
+        const t = slot.start && slot.end ? `${slot.start}-${slot.end}` : slot.start || slot.end || '';
+        return `<span class="schedule-slot-chip"><strong>${lbl}</strong>${t ? ' ' + this.escapeHtml(t) : ''}</span>`;
+      });
+      return `<div class="schedule-chips-wrap">${chips.join('')}</div>`;
+    },
+
     generateClassSessionSchedule(openingDateStr, scheduleStr, totalSessions) {
       const total = Math.max(1, parseInt(totalSessions, 10) || 16);
       const startIso = this.parseOpeningStartIso(openingDateStr);
       const weekdays = this.parseScheduleWeekdays(scheduleStr);
+      const dayTimes = this.parseScheduleDayTimes(scheduleStr);
       const scheduleLabel = weekdays.map((d) => this.formatWeekdayVn(d, true)).join(', ');
 
       if (!startIso || weekdays.length === 0) {
@@ -987,6 +1210,7 @@
           endIso: '',
           displayRange: '',
           weekdays,
+          dayTimes,
           scheduleLabel,
           sessions: {},
         };
@@ -1013,7 +1237,21 @@
           const iso = `${y}-${m}-${d}`;
           if (!firstIso) firstIso = iso;
           lastIso = iso;
-          sessions[count] = { sessionNo: count, isoDate: iso, date: `${d}/${m}` };
+          const slot = dayTimes[dow] || { start: '', end: '' };
+          const startTime = slot.start || '';
+          const endTime = slot.end || '';
+          const timeRange = startTime && endTime ? `${startTime}-${endTime}` : startTime || endTime || '';
+          sessions[count] = {
+            sessionNo: count,
+            isoDate: iso,
+            date: `${d}/${m}`,
+            dayOfWeek: dow,
+            dayLabel: this.formatWeekdayVn(dow, true),
+            startTime,
+            endTime,
+            timeRange,
+            durationHours: this.calcTimeRangeDurationHours(startTime, endTime),
+          };
         }
         cursor.setUTCDate(cursor.getUTCDate() + 1);
         guard++;
@@ -1030,6 +1268,7 @@
         endIso: lastIso,
         displayRange,
         weekdays,
+        dayTimes,
         scheduleLabel,
         sessions,
       };
@@ -1038,24 +1277,139 @@
     extractTimeRangeFromSchedule(scheduleStr) {
       const raw = String(scheduleStr || '').trim();
       if (!raw) return { start: '', end: '' };
-      const norm = (h, m) => {
-        const hh = parseInt(h, 10);
-        const mm = m ? parseInt(m, 10) : 0;
-        if (isNaN(hh) || hh < 0 || hh > 23 || isNaN(mm) || mm < 0 || mm > 59) return '';
-        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-      };
       const rangeM = raw.match(/(\d{1,2})\s*[:hg]\s*(\d{0,2})\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})/i);
       if (rangeM) {
         return {
-          start: norm(rangeM[1], rangeM[2]),
-          end: norm(rangeM[3], rangeM[4]),
+          start: this.normalizeTimeHHMM(rangeM[1], rangeM[2]),
+          end: this.normalizeTimeHHMM(rangeM[3], rangeM[4]),
         };
       }
       const singleM = raw.match(/(\d{1,2})\s*[:hg]\s*(\d{0,2})/i);
       if (singleM) {
-        return { start: norm(singleM[1], singleM[2]), end: '' };
+        return { start: this.normalizeTimeHHMM(singleM[1], singleM[2]), end: '' };
       }
       return { start: '', end: '' };
+    },
+
+    getSelectedDaysForPrefix(prefix) {
+      const daysBox = document.getElementById(`${prefix}-days`);
+      const selectedDays = [];
+      if (daysBox) {
+        daysBox.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
+          selectedDays.push(parseInt(cb.value, 10));
+        });
+      }
+      selectedDays.sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
+      return selectedDays;
+    },
+
+    renderClassDayTimeRows(prefix) {
+      const listEl = document.getElementById(`${prefix}-day-times-list`);
+      const copyBtn = document.getElementById(`${prefix}-apply-all-times`);
+      if (!listEl) return;
+
+      const selectedDays = this.getSelectedDaysForPrefix(prefix);
+      if (!this.state.formDayTimes) this.state.formDayTimes = { cf: {}, pc: {}, cm: {} };
+      if (!this.state.formDayTimes[prefix]) this.state.formDayTimes[prefix] = {};
+      const store = this.state.formDayTimes[prefix];
+
+      if (copyBtn) {
+        copyBtn.classList.toggle('hidden', selectedDays.length < 2);
+      }
+
+      if (selectedDays.length === 0) {
+        listEl.innerHTML =
+          '<div class="day-times-empty">Chọn thứ học ở trên để cấu hình giờ riêng cho từng thứ.</div>';
+        return;
+      }
+
+      // Gợi ý sẵn khung giờ từ thứ đã nhập trước đó khi tick thêm thứ mới (vẫn sửa riêng tự do)
+      let sampleSlot = null;
+      for (let i = 0; i < selectedDays.length; i++) {
+        const existing = store[selectedDays[i]];
+        if (existing && (existing.start || existing.end)) {
+          sampleSlot = existing;
+          break;
+        }
+      }
+
+      const headerHtml = `
+        <div class="day-time-head">
+          <span>Thứ học</span>
+          <span>Từ giờ <strong style="color: var(--hk-danger);">*</strong></span>
+          <span></span>
+          <span>Đến giờ <strong style="color: var(--hk-danger);">*</strong></span>
+          <span style="text-align: right;">Thời lượng</span>
+        </div>`;
+
+      const rowsHtml = selectedDays
+        .map((dow) => {
+          if (!store[dow]) {
+            store[dow] = sampleSlot ? { start: sampleSlot.start || '', end: sampleSlot.end || '' } : { start: '', end: '' };
+          }
+          const slot = store[dow];
+          const st = slot.start || '';
+          const en = slot.end || '';
+          const isMissing = !st || !en;
+          const isErr = !!(st && en && en <= st);
+          const dur = this.calcTimeRangeDurationHours(st, en);
+          const durText = isErr ? 'Sai giờ' : isMissing ? 'Nhập giờ' : dur > 0 ? `${dur} giờ` : '—';
+          const dayFull = this.formatWeekdayVn(dow, false);
+
+          return `
+            <div class="day-time-row ${isErr ? 'day-time-row--error' : isMissing ? 'day-time-row--missing' : ''}" data-day="${dow}">
+              <span class="day-time-row__badge">${this.escapeHtml(dayFull)}</span>
+              <input
+                type="time"
+                class="form-control day-time-input"
+                aria-label="Giờ bắt đầu ${this.escapeHtml(dayFull)}"
+                value="${this.escapeHtml(st)}"
+                required
+                onchange="App.handleDayTimeInputChange('${prefix}', ${dow}, 'start', this.value)"
+              />
+              <span class="day-time-row__sep">–</span>
+              <input
+                type="time"
+                class="form-control day-time-input"
+                aria-label="Giờ kết thúc ${this.escapeHtml(dayFull)}"
+                value="${this.escapeHtml(en)}"
+                required
+                onchange="App.handleDayTimeInputChange('${prefix}', ${dow}, 'end', this.value)"
+              />
+              <span class="day-time-row__dur" style="${isErr ? 'color: var(--hk-danger);' : isMissing ? 'color: var(--hk-warning);' : ''}">${durText}</span>
+            </div>`;
+        })
+        .join('');
+
+      listEl.innerHTML = headerHtml + rowsHtml;
+    },
+
+    handleDayTimeInputChange(prefix, dow, field, value) {
+      if (!this.state.formDayTimes) this.state.formDayTimes = { cf: {}, pc: {}, cm: {} };
+      if (!this.state.formDayTimes[prefix]) this.state.formDayTimes[prefix] = {};
+      if (!this.state.formDayTimes[prefix][dow]) {
+        this.state.formDayTimes[prefix][dow] = { start: '', end: '' };
+      }
+      this.state.formDayTimes[prefix][dow][field] = String(value || '').trim();
+      this.renderClassDayTimeRows(prefix);
+      this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true });
+    },
+
+    applyFirstDayTimeToAll(prefix) {
+      const selectedDays = this.getSelectedDaysForPrefix(prefix);
+      if (selectedDays.length < 2) return;
+      const store = (this.state.formDayTimes && this.state.formDayTimes[prefix]) || {};
+      const firstSlot = store[selectedDays[0]] || { start: '', end: '' };
+      if (!firstSlot.start && !firstSlot.end) {
+        this.toast(`Hãy nhập giờ cho ${this.formatWeekdayVn(selectedDays[0], false)} trước.`, 'info');
+        return;
+      }
+      selectedDays.forEach((d) => {
+        store[d] = { start: firstSlot.start || '', end: firstSlot.end || '' };
+      });
+      this.renderClassDayTimeRows(prefix);
+      this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true });
+      this.toast('Đã áp dụng khung giờ này cho tất cả các thứ đã chọn.', 'info');
     },
 
     initClassFormScheduleInputs(prefix, scheduleStr, openingDateStr, totalSessions) {
@@ -1066,11 +1420,10 @@
           cb.checked = weekdays.includes(parseInt(cb.value, 10));
         });
       }
-      const tr = this.extractTimeRangeFromSchedule(scheduleStr);
-      const tStartEl = document.getElementById(`${prefix}-time-start`);
-      const tEndEl = document.getElementById(`${prefix}-time-end`);
-      if (tStartEl) tStartEl.value = tr.start;
-      if (tEndEl) tEndEl.value = tr.end;
+
+      if (!this.state.formDayTimes) this.state.formDayTimes = { cf: {}, pc: {}, cm: {} };
+      this.state.formDayTimes[prefix] = this.parseScheduleDayTimes(scheduleStr);
+      this.renderClassDayTimeRows(prefix);
 
       const startEl = document.getElementById(`${prefix}-start-date`);
       if (startEl) startEl.value = this.parseOpeningStartIso(openingDateStr);
@@ -1119,6 +1472,7 @@
           sessionsEl.value = weeksRaw * selectedCount;
         }
       }
+      this.renderClassDayTimeRows(prefix);
       this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true, customWarning: warn });
     },
 
@@ -1155,16 +1509,10 @@
     },
 
     handleClassEndDateChange(prefix) {
-      const daysBox = document.getElementById(`${prefix}-days`);
       const startEl = document.getElementById(`${prefix}-start-date`);
       const endEl = document.getElementById(`${prefix}-end-date`);
       const sessionsEl = document.getElementById(prefix === 'cm' ? 'cm-total-sessions' : `${prefix}-sessions`);
-      const selectedDays = [];
-      if (daysBox) {
-        daysBox.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
-          selectedDays.push(parseInt(cb.value, 10));
-        });
-      }
+      const selectedDays = this.getSelectedDaysForPrefix(prefix);
       const startIso = (startEl && startEl.value.trim()) || '';
       const endIso = (endEl && endEl.value.trim()) || '';
 
@@ -1186,11 +1534,7 @@
       if (endIso) {
         const cnt = this.countScheduleSessionsBetween(startIso, endIso, selectedDays);
         if (cnt === 0) {
-          const dayLbl = selectedDays
-            .slice()
-            .sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b))
-            .map((d) => this.formatWeekdayVn(d, true))
-            .join(', ');
+          const dayLbl = selectedDays.map((d) => this.formatWeekdayVn(d, true)).join(', ');
           this.syncClassFormSchedulePreview(prefix, {
             preserveEndInput: true,
             customError: `Khoảng ${this.formatIsoToVnDate(startIso)} – ${this.formatIsoToVnDate(endIso)} không có buổi học nào khớp lịch (${dayLbl}).`,
@@ -1210,9 +1554,6 @@
 
     syncClassFormSchedulePreview(prefix, opts) {
       const options = opts || {};
-      const daysBox = document.getElementById(`${prefix}-days`);
-      const tStartEl = document.getElementById(`${prefix}-time-start`);
-      const tEndEl = document.getElementById(`${prefix}-time-end`);
       const startEl = document.getElementById(`${prefix}-start-date`);
       const endEl = document.getElementById(`${prefix}-end-date`);
       const weeksEl = document.getElementById(`${prefix}-weeks`);
@@ -1222,27 +1563,31 @@
       const perWeekEl = document.getElementById(prefix === 'cm' ? 'cm-sessions-per-week' : `${prefix}-perweek`);
       const previewEl = document.getElementById(`${prefix}-schedule-preview`);
 
-      const selectedDays = [];
-      if (daysBox) {
-        daysBox.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
-          selectedDays.push(parseInt(cb.value, 10));
-        });
-      }
-      selectedDays.sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
-
+      const selectedDays = this.getSelectedDaysForPrefix(prefix);
       const dayLabel = selectedDays.map((d) => this.formatWeekdayVn(d, true)).join(', ');
-      const tStart = (tStartEl && tStartEl.value.trim()) || '';
-      const tEnd = (tEndEl && tEndEl.value.trim()) || '';
+
+      // Đọc khung giờ riêng của từng thứ đang được chọn
+      const store = (this.state.formDayTimes && this.state.formDayTimes[prefix]) || {};
+      const activeDayTimes = {};
+      const missingDays = [];
       let timeError = '';
-      if (tStart && tEnd && tEnd <= tStart) {
-        timeError = `Giờ kết thúc (${tEnd}) phải sau Giờ bắt đầu (${tStart}).`;
+      for (let i = 0; i < selectedDays.length; i++) {
+        const d = selectedDays[i];
+        const slot = store[d] || { start: '', end: '' };
+        const st = String(slot.start || '').trim();
+        const en = String(slot.end || '').trim();
+        activeDayTimes[d] = { start: st, end: en };
+        if (!st || !en) {
+          missingDays.push(this.formatWeekdayVn(d, false));
+        } else if (!timeError && en <= st) {
+          timeError = `${this.formatWeekdayVn(d, false)}: Giờ kết thúc (${en}) phải sau Giờ bắt đầu (${st}).`;
+        }
       }
-      const timeTxt = tStart && tEnd ? `${tStart} - ${tEnd}` : tStart || tEnd || '';
-      const scheduleCombined = dayLabel
-        ? timeTxt
-          ? `${timeTxt} (${dayLabel})`
-          : dayLabel
-        : timeTxt;
+      if (!timeError && missingDays.length > 0) {
+        timeError = `Vui lòng nhập đầy đủ Từ giờ và Đến giờ cho: ${missingDays.join(', ')}.`;
+      }
+
+      const scheduleCombined = this.formatScheduleFromDayTimes(selectedDays, activeDayTimes);
 
       if (scheduleHidden) scheduleHidden.value = scheduleCombined;
       if (perWeekEl) perWeekEl.value = selectedDays.length || '';
@@ -1326,6 +1671,7 @@
 
       return {
         selectedDays,
+        dayTimes: activeDayTimes,
         startIso,
         scheduleCombined,
         total,
@@ -1484,10 +1830,12 @@
           : '';
 
       if (todaySessionNo > 0) {
+        const todaySObj = (g.sessions && g.sessions[todaySessionNo]) || {};
+        const timePart = todaySObj.timeRange ? ` (${this.escapeHtml(todaySObj.timeRange)})` : '';
         banner.innerHTML = `
           <span>
             <i class="bi bi-calendar-check-fill" style="color: var(--hk-brand-700); margin-right: 5px;"></i>
-            Hôm nay (<strong>${this.escapeHtml(todayDowLabel)}, ${today.displayStr}</strong>) đang mở điểm danh <strong>Buổi ${todaySessionNo}</strong> • Các ngày trước và sau đều đã khóa (chỉ điểm danh ngày hiện hành).
+            Hôm nay (<strong>${this.escapeHtml(todayDowLabel)}, ${today.displayStr}</strong>) đang mở điểm danh <strong>Buổi ${todaySessionNo}${timePart}</strong> • Điểm danh xong sẽ tự động thống kê buổi dạy cho giáo viên lớp này.
           </span>
           ${clearFutureBtn}`;
       } else if (firstIso && today.iso < firstIso) {
@@ -1539,6 +1887,9 @@
         if (res && res.ok) {
           delete this.state.gridCache[classId];
           this.state.loadedAt.overview = 0;
+          this.state.loadedAt.users = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
           this.state.dirtyCells = {};
           this.state.dirtySessions = {};
           this.state.dirtyNotes = {};
@@ -1729,15 +2080,15 @@
 
           <div class="att-single-meta-inputs">
             <div>
-              <label class="form-label" style="font-size: 12px; margin-bottom: 3px;">Ngày học buổi ${curS} (tự động)</label>
+              <label class="form-label" style="font-size: 12px; margin-bottom: 3px;">Ngày &amp; giờ học buổi ${curS} (tự động)</label>
               <input
                 type="text"
                 class="form-control"
                 style="padding: 7px 10px; background: var(--hk-surface-2);"
                 placeholder="Chưa có lịch"
-                value="${this.escapeHtml(sObj.date)}"
+                value="${this.escapeHtml([sObj.dayLabel, sObj.date, sObj.timeRange].filter(Boolean).join(' • '))}"
                 readonly
-                title="Ngày học được tính tự động từ Ngày khai giảng và Thứ học của lớp"
+                title="Ngày học và khung giờ theo thứ được tính tự động từ lịch của lớp"
               />
             </div>
             <div>
@@ -2041,16 +2392,18 @@
             </div>
           </th>`;
 
+        const timeTitlePart = sObj.timeRange ? ` (${sObj.dayLabel ? sObj.dayLabel + ' ' : ''}${sObj.timeRange})` : '';
         dateCells += `
           <th class="att-session-col ${sepCls} ${colStateCls}">
             <input
               type="text"
               class="grid-date-input"
               placeholder="—"
-              title="${sObj.date ? 'Ngày học tự động của Buổi ' + s + ': ' + sObj.date : 'Chưa có lịch khai giảng'}"
+              title="${sObj.date ? 'Ngày học tự động của Buổi ' + s + ': ' + sObj.date + timeTitlePart : 'Chưa có lịch khai giảng'}"
               value="${this.escapeHtml(sObj.date)}"
               readonly
             />
+            ${sObj.timeRange ? `<span class="att-session-time-sub">${this.escapeHtml(sObj.timeRange)}</span>` : ''}
           </th>`;
 
         subCells += `
@@ -2337,6 +2690,9 @@
           this.state.dirtyNotes = {};
           this.state.gridCache[classId] = { data: this.state.gridData, ts: Date.now() };
           this.state.loadedAt.overview = 0;
+          this.state.loadedAt.users = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
           try {
             const snap = this.loadWorkspaceSnapshot(this.state.token);
             if (snap && snap.workspace) {
@@ -2346,7 +2702,18 @@
             }
           } catch (_e) {}
           this.setAttendanceDirty(false);
-          this.toast('Đã lưu phiếu điểm danh thành công!', 'success');
+          const fb = res.data && res.data.teachingFeedback;
+          if (fb && fb.teacherName) {
+            const mParts = String(fb.month || '').split('-');
+            const mTxt = mParts.length === 2 ? `T${mParts[1]}/${mParts[0]}` : 'tháng này';
+            const hrsTxt = fb.monthHours ? ` • ${fb.monthHours} giờ` : '';
+            this.toast(
+              `Đã lưu điểm danh & ghi nhận buổi dạy cho ${fb.teacherName} (${mTxt}: ${fb.monthSessions} buổi${hrsTxt})!`,
+              'success'
+            );
+          } else {
+            this.toast('Đã lưu phiếu điểm danh thành công!', 'success');
+          }
         } else {
           this.toast((res && res.error) || 'Không thể lưu phiếu điểm danh.', 'danger');
         }
@@ -2414,6 +2781,7 @@
         ClassName: document.getElementById('cm-classname').value.trim(),
         Course: document.getElementById('cm-course').value.trim(),
         Schedule: preview.scheduleCombined,
+        DayTimes: preview.dayTimes,
         Room: document.getElementById('cm-room').value.trim(),
         OpeningDate: preview.generated.displayRange,
         CourseBook: document.getElementById('cm-book').value.trim(),
@@ -2438,6 +2806,8 @@
           delete this.state.gridCache[classId];
           this.state.loadedAt.classes = 0;
           this.state.loadedAt.overview = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
           this.toast('Đã cập nhật thông tin khóa học!', 'success');
           await this.loadClasses(false, true);
           this.renderClassPills();
@@ -3010,7 +3380,7 @@
               </div>
             </td>
             <td><i class="bi bi-person" style="color: var(--hk-muted); margin-right: 4px;"></i>${this.escapeHtml(c.TeacherName)}</td>
-            <td class="hk-col-mobile-hide">${this.escapeHtml(c.Schedule || '—')}</td>
+            <td class="hk-col-mobile-hide">${this.renderScheduleChipsHtml(c.Schedule)}</td>
             <td class="hk-col-mobile-hide">${this.escapeHtml(c.Room || '—')}</td>
             <td><span class="badge-hk badge-hk--brand">${c.StudentCount} HV</span></td>
             <td>
@@ -3170,6 +3540,7 @@
         TeacherID: document.getElementById('pc-teacher').value,
         Room: document.getElementById('pc-room').value.trim(),
         Schedule: preview.scheduleCombined,
+        DayTimes: preview.dayTimes,
         CourseBook: document.getElementById('pc-book').value.trim(),
         OpeningDate: preview.generated.displayRange,
         TotalSessions: preview.total,
@@ -3227,6 +3598,7 @@
         TeacherID: document.getElementById('cf-teacher').value,
         Room: document.getElementById('cf-room').value.trim(),
         Schedule: preview.scheduleCombined,
+        DayTimes: preview.dayTimes,
         CourseBook: document.getElementById('cf-book').value.trim(),
         OpeningDate: preview.generated.displayRange,
         TotalSessions: preview.total,
@@ -3246,6 +3618,9 @@
           this.closeClassFormModal();
           this.state.gridCache = {};
           this.state.loadedAt.overview = 0;
+          this.state.loadedAt.users = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
           this.toast(classId ? 'Đã cập nhật lớp học!' : 'Đã tạo lớp học mới!', 'success');
           await this.loadClasses(false, true);
         } else {
@@ -3829,8 +4204,25 @@
                 <div class="hk-table__meta">${this.escapeHtml(contactLine2)}</div>
               </td>
               <td class="hk-col-mobile-hide" title="${this.escapeHtml(classListTitle)}">
-                <div style="font-size: 13px; font-weight: 600;">${u.ClassCount || 0} lớp • ${u.SessionsTaught || 0} buổi${this.escapeHtml(monthLabel)}</div>
-                <div class="hk-table__meta">${this.escapeHtml(classListTitle || 'Chưa phân công lớp')}</div>
+                <div style="font-size: 13px; font-weight: 600;">
+                  ${u.ClassCount || 0} lớp •
+                  <button
+                    type="button"
+                    class="btn-link-inline"
+                    style="font-size: 13px; font-weight: 700;"
+                    onclick="App.openTeacherStatsFromUsers('${this.escapeHtml(u.UserID)}')"
+                    title="Xem chi tiết các buổi đã dạy của ${this.escapeHtml(u.FullName)}"
+                  >
+                    ${u.SessionsTaught || 0} buổi${u.HoursTaught ? ` (${u.HoursTaught}g)` : ''}${this.escapeHtml(monthLabel)}
+                  </button>
+                </div>
+                <div class="hk-table__meta">${
+                  isAdmin
+                    ? 'Toàn quyền tất cả lớp'
+                    : classListTitle
+                      ? this.escapeHtml(classListTitle)
+                      : '<span class="badge-hk badge-hk--warning" style="font-size: 11px; padding: 1px 7px;">Chưa phân quyền lớp</span>'
+                }</div>
               </td>
               <td>
                 <span class="badge-hk ${isAdmin ? 'badge-hk--brand' : 'badge-hk--info'}">
@@ -3947,12 +4339,100 @@
       this.onStaffFullNameInput(fullName);
     },
 
-    openUserModal(userId) {
+    renderUserClassPermissionPicker(selectedIds) {
+      const listEl = document.getElementById('uf-classes-list');
+      if (!listEl) return;
+      const selectedSet = new Set((selectedIds || []).map((id) => String(id).trim()));
+      const ordered = (this.state.classes || []).slice().sort((a, b) => {
+        const aAct = String(a.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
+        const bAct = String(b.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
+        if (aAct !== bAct) return aAct - bAct;
+        return String(a.ClassName || '').localeCompare(String(b.ClassName || ''));
+      });
+
+      if (ordered.length === 0) {
+        listEl.innerHTML =
+          '<div class="day-times-empty" style="grid-column: 1 / -1;">Chưa có lớp học nào. Hãy tạo lớp trong mục Lớp học trước.</div>';
+        this.updateUserClassesCount();
+        return;
+      }
+
+      listEl.innerHTML = ordered
+        .map((c) => {
+          const cid = String(c.ClassID || '');
+          const checked = selectedSet.has(cid);
+          const isClosed = String(c.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE';
+          const metaParts = [
+            c.TeacherName && c.TeacherName !== 'Chưa phân công' ? `GV: ${c.TeacherName}` : 'Chưa có GV chính',
+            c.Room || '',
+            isClosed ? 'Đã đóng' : '',
+          ]
+            .filter(Boolean)
+            .join(' • ');
+
+          return `
+            <label class="user-class-item ${checked ? 'is-checked' : ''}" style="${isClosed ? 'opacity: 0.72;' : ''}">
+              <input
+                type="checkbox"
+                value="${this.escapeHtml(cid)}"
+                ${checked ? 'checked' : ''}
+                onchange="App.handleUserClassCheckChange(this)"
+              />
+              <div style="min-width: 0;">
+                <div class="user-class-item__name">${this.escapeHtml(c.ClassName)}</div>
+                <div class="user-class-item__meta">${this.escapeHtml(metaParts)}</div>
+              </div>
+            </label>`;
+        })
+        .join('');
+
+      this.updateUserClassesCount();
+    },
+
+    handleUserClassCheckChange(cb) {
+      const label = cb && cb.closest('.user-class-item');
+      if (label) label.classList.toggle('is-checked', !!cb.checked);
+      this.updateUserClassesCount();
+    },
+
+    updateUserClassesCount() {
+      const badge = document.getElementById('uf-classes-count');
+      const listEl = document.getElementById('uf-classes-list');
+      if (!badge || !listEl) return;
+      const count = listEl.querySelectorAll('input[type="checkbox"]:checked').length;
+      badge.textContent = `${count} lớp`;
+      badge.className = `badge-hk ${count > 0 ? 'badge-hk--brand' : 'badge-hk--warning'}`;
+    },
+
+    getSelectedUserAllowedClasses() {
+      const listEl = document.getElementById('uf-classes-list');
+      if (!listEl) return [];
+      const ids = [];
+      listEl.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
+        if (cb.value) ids.push(cb.value);
+      });
+      return ids;
+    },
+
+    toggleUserClassesSection() {
+      const roleVal = ((document.getElementById('uf-role') || {}).value || 'TEACHER').toUpperCase();
+      const wrap = document.getElementById('uf-classes-wrap');
+      const adminNote = document.getElementById('uf-admin-all-note');
+      const isAdmin = roleVal === 'ADMIN';
+      if (wrap) wrap.classList.toggle('hidden', isAdmin);
+      if (adminNote) adminNote.classList.toggle('hidden', !isAdmin);
+    },
+
+    async openUserModal(userId) {
       const form = document.getElementById('uf-form');
       form.reset();
       document.getElementById('uf-error').classList.add('hidden');
       this.state.ufUsernameTouched = false;
       this.state.ufEmailTouched = false;
+
+      if (!this.state.classes || this.state.classes.length === 0) {
+        await this.loadClasses(false);
+      }
 
       const titleEl = document.getElementById('uf-title');
       const usernameInput = document.getElementById('uf-username');
@@ -3960,6 +4440,8 @@
       const passWrap = document.getElementById('uf-password-wrap');
       const passInput = document.getElementById('uf-password');
       const submitBtn = document.getElementById('uf-submit-btn');
+
+      let preselectedClasses = [];
 
       if (userId) {
         const user = this.state.users.find((u) => String(u.UserID) === String(userId));
@@ -3981,6 +4463,15 @@
         document.getElementById('uf-note').value = user.Note || '';
         passWrap.classList.add('hidden');
         passInput.required = false;
+
+        // Gom các lớp nhân viên đang được phép vào (AllowedClassIds + lớp đang đứng TeacherID)
+        const idSet = new Set(Array.isArray(user.AllowedClassIds) ? user.AllowedClassIds.map(String) : []);
+        (this.state.classes || []).forEach((c) => {
+          if (String(c.TeacherID || '').trim() === String(user.UserID).trim()) {
+            idSet.add(String(c.ClassID));
+          }
+        });
+        preselectedClasses = Array.from(idSet);
       } else {
         titleEl.textContent = 'Thêm nhân viên mới';
         submitBtn.textContent = 'Tạo nhân viên';
@@ -3996,6 +4487,8 @@
         passInput.required = true;
       }
 
+      this.renderUserClassPermissionPicker(preselectedClasses);
+      this.toggleUserClassesSection();
       document.getElementById('modal-user-form').classList.remove('hidden');
       setTimeout(() => document.getElementById('uf-fullname').focus(), 50);
     },
@@ -4027,6 +4520,7 @@
     async handleSaveUser(event) {
       event.preventDefault();
       const userId = document.getElementById('uf-userid').value.trim();
+      const roleVal = document.getElementById('uf-role').value;
       const payload = {
         UserID: userId,
         FullName: document.getElementById('uf-fullname').value.trim(),
@@ -4036,10 +4530,11 @@
         Phone: document.getElementById('uf-phone').value.trim(),
         Position: document.getElementById('uf-position').value,
         Department: document.getElementById('uf-department').value,
-        Role: document.getElementById('uf-role').value,
+        Role: roleVal,
         Status: document.getElementById('uf-status').value,
         JoinDate: document.getElementById('uf-joindate').value.trim(),
         Note: document.getElementById('uf-note').value.trim(),
+        AllowedClasses: roleVal === 'ADMIN' ? [] : this.getSelectedUserAllowedClasses(),
       };
 
       const errBox = document.getElementById('uf-error');
@@ -4068,7 +4563,10 @@
             const createdUser = (res.data && res.data.Username) || payload.Username;
             this.toast(`Đã thêm nhân viên thành công! Tên đăng nhập: ${createdUser}`, 'success');
           }
-          await this.loadUsers(false, true);
+          this.state.loadedAt.classes = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
+          await Promise.all([this.loadUsers(false, true), this.loadClasses(false, true)]);
         } else {
           errTxt.textContent = (res && res.error) || 'Không thể lưu thông tin nhân viên.';
           errBox.classList.remove('hidden');
@@ -4149,6 +4647,579 @@
       } finally {
         btn.disabled = false;
         btn.textContent = 'Đặt lại mật khẩu';
+      }
+    },
+
+    /* ===== TRANG THỐNG KÊ BUỔI DẠY GIÁO VIÊN ===== */
+    initTeachingStatsPage() {
+      const mEl = document.getElementById('ts-month-filter');
+      if (mEl && !mEl.dataset.userTouched && !mEl.value) {
+        mEl.value = this.getServerToday().iso.slice(0, 7);
+      }
+      this.populateTeachingStatsFilters();
+      this.loadTeachingStats(false, false);
+    },
+
+    setTeachingStatsMonth(mode) {
+      const mEl = document.getElementById('ts-month-filter');
+      if (!mEl) return;
+      mEl.dataset.userTouched = '1';
+      mEl.value = mode === 'current' ? this.getServerToday().iso.slice(0, 7) : '';
+      this.loadTeachingStats(false, true);
+    },
+
+    populateTeachingStatsFilters() {
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const teacherSel = document.getElementById('ts-teacher-filter');
+      const classSel = document.getElementById('ts-class-filter');
+
+      if (teacherSel) {
+        teacherSel.classList.toggle('hidden', !isAdmin);
+        if (isAdmin) {
+          const curT = teacherSel.value;
+          const staffList = (this.state.users || []).filter(
+            (u) => u.Role === 'TEACHER' || (u.ClassCount || 0) > 0 || (u.SessionsTaught || 0) > 0
+          );
+          const src = staffList.length > 0 ? staffList : this.state.users || [];
+          teacherSel.innerHTML =
+            '<option value="">Tất cả giáo viên</option>' +
+            src
+              .map(
+                (u) =>
+                  `<option value="${this.escapeHtml(u.UserID)}">${this.escapeHtml(u.FullName || u.Username)}</option>`
+              )
+              .join('');
+          if (curT) teacherSel.value = curT;
+        }
+      }
+
+      if (classSel) {
+        const curC = classSel.value;
+        const clsList = this.state.classes || [];
+        classSel.innerHTML =
+          `<option value="">${isAdmin ? 'Tất cả lớp học' : 'Tất cả lớp của tôi'}</option>` +
+          clsList
+            .map(
+              (c) =>
+                `<option value="${this.escapeHtml(c.ClassID)}">${this.escapeHtml(c.ClassName)}</option>`
+            )
+            .join('');
+        if (curC) classSel.value = curC;
+      }
+    },
+
+    openTeacherStatsFromUsers(userId) {
+      const userMonth = ((document.getElementById('user-month-filter') || {}).value || '').trim();
+      const tsMonthEl = document.getElementById('ts-month-filter');
+      const tsTeacherEl = document.getElementById('ts-teacher-filter');
+      const tsClassEl = document.getElementById('ts-class-filter');
+      if (tsMonthEl) {
+        tsMonthEl.dataset.userTouched = '1';
+        tsMonthEl.value = userMonth;
+      }
+      this.populateTeachingStatsFilters();
+      if (tsTeacherEl) tsTeacherEl.value = userId || '';
+      if (tsClassEl) tsClassEl.value = '';
+      this.showPage('teaching-stats', true);
+      this.loadTeachingStats(false, true);
+    },
+
+    filterTeachingStatsByTeacher(teacherId) {
+      const sel = document.getElementById('ts-teacher-filter');
+      if (!sel) return;
+      sel.value = sel.value === teacherId ? '' : teacherId;
+      this.loadTeachingStats(false, true);
+    },
+
+    filterTeachingStatsByClass(classId) {
+      const sel = document.getElementById('ts-class-filter');
+      if (!sel) return;
+      sel.value = sel.value === classId ? '' : classId;
+      this.loadTeachingStats(false, true);
+    },
+
+    async loadTeachingStats(showToast, force) {
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const mEl = document.getElementById('ts-month-filter');
+      if (mEl && force) mEl.dataset.userTouched = '1';
+      const monthVal = ((mEl || {}).value || '').trim();
+      const teacherVal = isAdmin ? ((document.getElementById('ts-teacher-filter') || {}).value || '').trim() : '';
+      const classVal = ((document.getElementById('ts-class-filter') || {}).value || '').trim();
+      const effectiveTeacher = isAdmin ? teacherVal : (this.state.user ? String(this.state.user.UserID) : '');
+      const key = `${monthVal}|${effectiveTeacher}|${classVal}`;
+
+      if (
+        !force &&
+        !showToast &&
+        this.state.teachingStats &&
+        this.state.teachingStatsKey === key &&
+        Date.now() - this.state.loadedAt.teachingStats < this.CLIENT_CACHE_MS
+      ) {
+        this.renderTeachingStats();
+        return;
+      }
+
+      const tbodySummary = document.getElementById('ts-summary-tbody');
+      const tbodySessions = document.getElementById('ts-sessions-tbody');
+      if (!this.state.teachingStats && tbodySummary) {
+        tbodySummary.innerHTML =
+          '<tr><td colspan="6"><div class="empty-state"><i class="bi bi-hourglass-split"></i>Đang tải thống kê buổi dạy...</div></td></tr>';
+      }
+      if (!this.state.teachingStats && tbodySessions) {
+        tbodySessions.innerHTML =
+          '<tr><td colspan="6"><div class="empty-state"><i class="bi bi-hourglass-split"></i>Đang tải chi tiết buổi dạy...</div></td></tr>';
+      }
+
+      try {
+        const res = await Api.call('apiGetTeachingStats', this.state.token, monthVal, teacherVal, classVal);
+        if (!res || !res.ok) {
+          if (res && res.code === 'UNAUTHORIZED') this.handleLogout();
+          else this.toast((res && res.error) || 'Không tải được thống kê buổi dạy.', 'danger');
+          return;
+        }
+        this.state.teachingStats = res.data;
+        this.state.teachingStatsKey = key;
+        this.state.loadedAt.teachingStats = Date.now();
+        this.renderTeachingStats();
+        if (showToast) this.toast('Đã làm mới thống kê buổi dạy.', 'info');
+      } catch (err) {
+        this.toast('Lỗi tải thống kê buổi dạy: ' + err.message, 'danger');
+      }
+    },
+
+    renderTeachingStats() {
+      const data = this.state.teachingStats;
+      if (!data) return;
+
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const summary = data.summary || {};
+      const byTeacher = Array.isArray(data.byTeacher) ? data.byTeacher : [];
+      const byClass = Array.isArray(data.byClass) ? data.byClass : [];
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+
+      const monthVal = data.monthFilter || '';
+      const periodText = monthVal
+        ? `Tháng ${monthVal.split('-')[1]}/${monthVal.split('-')[0]}`
+        : 'Tất cả thời gian';
+      const periodBadge = document.getElementById('ts-period-badge');
+      if (periodBadge) periodBadge.textContent = periodText;
+
+      const kpiSessions = document.getElementById('ts-kpi-sessions');
+      const kpiHours = document.getElementById('ts-kpi-hours');
+      const kpiClasses = document.getElementById('ts-kpi-classes');
+      const kpiRate = document.getElementById('ts-kpi-rate');
+      if (kpiSessions) kpiSessions.textContent = summary.totalSessions || 0;
+      if (kpiHours) kpiHours.textContent = `${summary.totalHours || 0} giờ`;
+      if (kpiClasses) kpiClasses.textContent = summary.activeClassesCount || 0;
+      if (kpiRate) kpiRate.textContent = `${summary.avgAttendanceRate || 0}%`;
+
+      // Bảng 1: Admin xem tổng hợp theo giáo viên; Giáo viên xem tổng hợp theo lớp của mình
+      const sumTitle = document.getElementById('ts-summary-title');
+      const sumSub = document.getElementById('ts-summary-sub');
+      const sumCount = document.getElementById('ts-summary-count');
+      const sumThead = document.getElementById('ts-summary-thead');
+      const sumTbody = document.getElementById('ts-summary-tbody');
+      const colTeacherHead = document.getElementById('ts-col-teacher-head');
+      if (colTeacherHead) colTeacherHead.classList.toggle('hidden', !isAdmin);
+
+      if (isAdmin) {
+        if (sumTitle) sumTitle.textContent = 'Tổng hợp buổi dạy theo giáo viên';
+        if (sumSub) sumSub.textContent = 'Bấm nút Lọc chi tiết để xem các buổi dạy cụ thể của từng giáo viên.';
+        if (sumCount) sumCount.textContent = `${byTeacher.length} giáo viên`;
+        if (sumThead) {
+          sumThead.innerHTML = `
+            <tr>
+              <th>Giáo viên</th>
+              <th class="hk-col-mobile-hide">Lớp đang phụ trách</th>
+              <th>Số buổi dạy</th>
+              <th>Tổng giờ dạy</th>
+              <th class="hk-col-mobile-hide">Buổi gần nhất</th>
+              <th class="no-print" style="text-align: right;">Chi tiết</th>
+            </tr>`;
+        }
+        if (sumTbody) {
+          if (byTeacher.length === 0) {
+            sumTbody.innerHTML =
+              '<tr><td colspan="6"><div class="empty-state"><i class="bi bi-person-workspace"></i>Chưa có dữ liệu giáo viên phù hợp.</div></td></tr>';
+          } else {
+            const curTeacherFilter = ((document.getElementById('ts-teacher-filter') || {}).value || '').trim();
+            sumTbody.innerHTML = byTeacher
+              .map((t) => {
+                const breakdownHtml = (t.ClassesBreakdown || [])
+                  .map(
+                    (cb) =>
+                      `<span class="schedule-slot-chip"><strong>${this.escapeHtml(cb.ClassName)}</strong> ${cb.SessionsTaught}/${cb.TotalCourseSessions}b</span>`
+                  )
+                  .join('');
+                const fallbackClasses = (t.AssignedClassNames || []).join(', ');
+                const isSelected = curTeacherFilter === t.TeacherID;
+
+                return `
+                  <tr>
+                    <td>
+                      <div class="hk-table__person">
+                        <span class="hk-avatar">${this.getInitials(t.TeacherName)}</span>
+                        <div>
+                          <div class="hk-table__name">${this.escapeHtml(t.TeacherName)}</div>
+                          <div class="hk-table__meta">${this.escapeHtml(t.Position || 'Giáo viên')} • ${t.AssignedClassCount || 0} lớp mở</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="hk-col-mobile-hide">
+                      ${breakdownHtml ? `<div class="schedule-chips-wrap">${breakdownHtml}</div>` : `<span class="hk-table__meta">${this.escapeHtml(fallbackClasses || 'Chưa phân công lớp')}</span>`}
+                    </td>
+                    <td>
+                      <span class="badge-hk ${t.SessionsTaught > 0 ? 'badge-hk--brand' : 'badge-hk--muted'}">
+                        ${t.SessionsTaught || 0} buổi
+                      </span>
+                    </td>
+                    <td><strong>${t.TotalHours || 0} giờ</strong></td>
+                    <td class="hk-col-mobile-hide">${this.escapeHtml(t.LastTaughtDate || '—')}</td>
+                    <td class="no-print" style="text-align: right; white-space: nowrap;">
+                      <button
+                        type="button"
+                        class="${isSelected ? 'btn-hk' : 'btn-hk-outline'} btn-sm"
+                        onclick="App.filterTeachingStatsByTeacher('${this.escapeHtml(t.TeacherID)}')"
+                      >
+                        <i class="bi ${isSelected ? 'bi-funnel-fill' : 'bi-funnel'}"></i>
+                        ${isSelected ? 'Đang lọc' : 'Xem buổi'}
+                      </button>
+                    </td>
+                  </tr>`;
+              })
+              .join('');
+          }
+        }
+      } else {
+        if (sumTitle) sumTitle.textContent = 'Tổng hợp buổi dạy theo lớp của tôi';
+        if (sumSub) sumSub.textContent = 'Số buổi & giờ bạn đã dạy trong kỳ cho từng lớp bạn phụ trách.';
+        if (sumCount) sumCount.textContent = `${byClass.length} lớp`;
+        if (sumThead) {
+          sumThead.innerHTML = `
+            <tr>
+              <th>Lớp học</th>
+              <th class="hk-col-mobile-hide">Lịch học</th>
+              <th>Buổi đã dạy</th>
+              <th>Tổng giờ dạy</th>
+              <th class="hk-col-mobile-hide">Buổi gần nhất</th>
+              <th class="no-print" style="text-align: right;">Thao tác</th>
+            </tr>`;
+        }
+        if (sumTbody) {
+          if (byClass.length === 0) {
+            sumTbody.innerHTML =
+              '<tr><td colspan="6"><div class="empty-state"><i class="bi bi-easel2"></i>Bạn chưa được phân công lớp học nào.</div></td></tr>';
+          } else {
+            const curClassFilter = ((document.getElementById('ts-class-filter') || {}).value || '').trim();
+            sumTbody.innerHTML = byClass
+              .map((c) => {
+                const isSelected = curClassFilter === c.ClassID;
+                return `
+                  <tr>
+                    <td>
+                      <div class="hk-table__name">${this.escapeHtml(c.ClassName)}</div>
+                      <div class="hk-table__meta">${c.Course ? `Khóa ${this.escapeHtml(c.Course)} • ` : ''}${c.StudentCount || 0} học viên • ${this.escapeHtml(c.Room || '—')}</div>
+                    </td>
+                    <td class="hk-col-mobile-hide">${this.renderScheduleChipsHtml(c.Schedule)}</td>
+                    <td>
+                      <span class="badge-hk ${c.SessionsTaught > 0 ? 'badge-hk--brand' : 'badge-hk--muted'}">
+                        ${c.SessionsTaught || 0} / ${c.TotalCourseSessions || 16} buổi
+                      </span>
+                    </td>
+                    <td><strong>${c.TotalHours || 0} giờ</strong></td>
+                    <td class="hk-col-mobile-hide">${this.escapeHtml(c.LastTaughtDate || '—')}</td>
+                    <td class="no-print" style="text-align: right; white-space: nowrap;">
+                      <button
+                        type="button"
+                        class="${isSelected ? 'btn-hk' : 'btn-hk-outline'} btn-sm"
+                        onclick="App.filterTeachingStatsByClass('${this.escapeHtml(c.ClassID)}')"
+                      >
+                        <i class="bi ${isSelected ? 'bi-funnel-fill' : 'bi-funnel'}"></i>
+                        ${isSelected ? 'Đang lọc' : 'Lọc buổi'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-hk-outline btn-sm"
+                        onclick="App.openClassAttendance('${this.escapeHtml(c.ClassID)}')"
+                      >
+                        <i class="bi bi-calendar2-check"></i> Điểm danh
+                      </button>
+                    </td>
+                  </tr>`;
+              })
+              .join('');
+          }
+        }
+      }
+
+      // Bảng 2: Nhật ký chi tiết từng buổi đã dạy
+      const sesCountEl = document.getElementById('ts-sessions-count');
+      const sesTbody = document.getElementById('ts-sessions-tbody');
+      if (sesCountEl) sesCountEl.textContent = `${sessions.length} buổi`;
+      if (sesTbody) {
+        if (sessions.length === 0) {
+          sesTbody.innerHTML = `
+            <tr>
+              <td colspan="6">
+                <div class="empty-state">
+                  <i class="bi bi-calendar2-x"></i>
+                  Chưa có buổi dạy nào được ghi nhận trong <strong>${this.escapeHtml(periodText)}</strong>.<br />
+                  Khi giáo viên hoàn tất điểm danh học viên cho lớp, buổi dạy sẽ tự động xuất hiện tại đây.
+                </div>
+              </td>
+            </tr>`;
+        } else {
+          sesTbody.innerHTML = sessions
+            .map((s) => {
+              const rateCls =
+                s.AttendanceRate >= 80
+                  ? 'badge-hk--success'
+                  : s.AttendanceRate >= 50
+                    ? 'badge-hk--warning'
+                    : 'badge-hk--danger';
+              const extraMeta = [
+                s.MarkedByName ? `ĐD: ${s.MarkedByName}` : '',
+                s.SubstituteTeacher ? `GV thay/BN: ${s.SubstituteTeacher}` : '',
+              ]
+                .filter(Boolean)
+                .join(' • ');
+
+              return `
+                <tr>
+                  <td>
+                    <div class="hk-table__name">${this.escapeHtml(s.DateDisplay)}</div>
+                    <div class="hk-table__meta">${this.escapeHtml(s.DayLabel || '—')}</div>
+                  </td>
+                  <td>
+                    <div style="font-size: 13px; font-weight: 600;">${this.escapeHtml(s.TimeSlot || 'Chưa cấu hình giờ')}</div>
+                    <div class="hk-table__meta">${s.DurationHours > 0 ? `${s.DurationHours} giờ` : '—'}</div>
+                  </td>
+                  <td>
+                    <div class="hk-table__name">${this.escapeHtml(s.ClassName)}</div>
+                    <div class="hk-table__meta">${s.SessionNo ? `Buổi ${s.SessionNo}` : 'Điểm danh theo ngày'}${s.Room ? ` • ${this.escapeHtml(s.Room)}` : ''}</div>
+                  </td>
+                  <td class="${isAdmin ? '' : 'hidden'}">
+                    <div style="font-size: 13px; font-weight: 600;">${this.escapeHtml(s.TeacherName)}</div>
+                  </td>
+                  <td>
+                    <span class="badge-hk ${rateCls}">
+                      ${s.PresentCount}/${s.TotalStudents} (${s.AttendanceRate}%)
+                    </span>
+                    ${s.AbsentCount > 0 ? `<div class="hk-table__meta">Vắng: ${s.AbsentCount}</div>` : ''}
+                  </td>
+                  <td class="hk-col-mobile-hide">
+                    <div class="hk-table__meta">${this.escapeHtml(extraMeta || '—')}</div>
+                    ${s.Timestamp ? `<div class="hk-table__meta">${this.escapeHtml(s.Timestamp)}</div>` : ''}
+                  </td>
+                </tr>`;
+            })
+            .join('');
+        }
+      }
+    },
+
+    buildTeachingStatsXlsxBytes(data) {
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const periodText = data.monthFilter
+        ? `Tháng ${data.monthFilter.split('-')[1]}/${data.monthFilter.split('-')[0]}`
+        : 'Tất cả thời gian';
+      const byTeacher = Array.isArray(data.byTeacher) ? data.byTeacher : [];
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+
+      const grid = {};
+      const merges = [];
+      const setCell = (r, c, v, s, type) => {
+        if (!grid[r]) grid[r] = {};
+        grid[r][c] = { v: v, s: s || 0, t: type || (typeof v === 'number' ? 'n' : 's') };
+      };
+      const addMerge = (r1, c1, r2, c2) => {
+        if (r1 !== r2 || c1 !== c2) {
+          merges.push(`${this.excelColLetter(c1)}${r1}:${this.excelColLetter(c2)}${r2}`);
+        }
+      };
+
+      setCell(1, 1, 'TRUNG TÂM NGOẠI NGỮ iLINGO — THỐNG KÊ BUỔI DẠY GIÁO VIÊN', 1, 's');
+      addMerge(1, 1, 1, 9);
+      setCell(2, 1, `Kỳ thống kê: ${periodText} • Tổng số buổi: ${data.summary.totalSessions || 0} buổi • Tổng giờ: ${data.summary.totalHours || 0} giờ`, 2, 's');
+      addMerge(2, 1, 2, 9);
+
+      let r = 4;
+      setCell(r, 1, isAdmin ? 'I. TỔNG HỢP THEO GIÁO VIÊN' : 'I. TỔNG HỢP BUỔI DẠY CỦA TÔI', 3, 's');
+      addMerge(r, 1, r, 9);
+      r++;
+      ['STT', 'Giáo viên', 'Chức vụ', 'Lớp phụ trách', 'Số buổi đã dạy', 'Tổng giờ dạy', 'Buổi gần nhất'].forEach((h, i) => {
+        setCell(r, i + 1, h, 4, 's');
+      });
+      r++;
+      byTeacher.forEach((t, idx) => {
+        setCell(r, 1, idx + 1, 5, 'n');
+        setCell(r, 2, t.TeacherName || '', 6, 's');
+        setCell(r, 3, t.Position || '', 6, 's');
+        setCell(r, 4, (t.AssignedClassNames || []).join(', '), 6, 's');
+        setCell(r, 5, t.SessionsTaught || 0, 5, 'n');
+        setCell(r, 6, t.TotalHours || 0, 5, 'n');
+        setCell(r, 7, t.LastTaughtDate || '', 5, 's');
+        r++;
+      });
+
+      r += 1;
+      setCell(r, 1, 'II. CHI TIẾT CÁC BUỔI ĐÃ DẠY', 3, 's');
+      addMerge(r, 1, r, 9);
+      r++;
+      ['STT', 'Ngày học', 'Thứ', 'Khung giờ', 'Số giờ', 'Lớp học', 'Buổi', 'Giáo viên', 'Chuyên cần'].forEach((h, i) => {
+        setCell(r, i + 1, h, 4, 's');
+      });
+      r++;
+      sessions.forEach((s, idx) => {
+        setCell(r, 1, idx + 1, 5, 'n');
+        setCell(r, 2, s.DateDisplay || '', 5, 's');
+        setCell(r, 3, s.DayLabel || '', 5, 's');
+        setCell(r, 4, s.TimeSlot || '', 5, 's');
+        setCell(r, 5, s.DurationHours || 0, 5, 'n');
+        setCell(r, 6, s.ClassName || '', 6, 's');
+        setCell(r, 7, s.SessionNo || '', s.SessionNo ? 5 : 5, s.SessionNo ? 'n' : 's');
+        setCell(r, 8, s.TeacherName || '', 6, 's');
+        setCell(r, 9, `${s.PresentCount}/${s.TotalStudents} (${s.AttendanceRate}%)`, 5, 's');
+        r++;
+      });
+
+      const colsXml =
+        '<cols>' +
+        '<col min="1" max="1" width="6" customWidth="1"/>' +
+        '<col min="2" max="2" width="22" customWidth="1"/>' +
+        '<col min="3" max="3" width="14" customWidth="1"/>' +
+        '<col min="4" max="4" width="24" customWidth="1"/>' +
+        '<col min="5" max="5" width="12" customWidth="1"/>' +
+        '<col min="6" max="6" width="22" customWidth="1"/>' +
+        '<col min="7" max="7" width="12" customWidth="1"/>' +
+        '<col min="8" max="8" width="24" customWidth="1"/>' +
+        '<col min="9" max="9" width="16" customWidth="1"/>' +
+        '</cols>';
+
+      const rowNums = Object.keys(grid).map(Number).sort((a, b) => a - b);
+      let sheetDataXml = '<sheetData>';
+      rowNums.forEach((rn) => {
+        sheetDataXml += `<row r="${rn}" ht="21" customHeight="1">`;
+        const colNums = Object.keys(grid[rn]).map(Number).sort((a, b) => a - b);
+        colNums.forEach((cn) => {
+          const cell = grid[rn][cn];
+          const ref = this.excelColLetter(cn) + rn;
+          if (cell.t === 'n') {
+            sheetDataXml += `<c r="${ref}" s="${cell.s}"><v>${cell.v}</v></c>`;
+          } else {
+            sheetDataXml += `<c r="${ref}" s="${cell.s}" t="inlineStr"><is><t xml:space="preserve">${this.xmlEscape(cell.v)}</t></is></c>`;
+          }
+        });
+        sheetDataXml += '</row>';
+      });
+      sheetDataXml += '</sheetData>';
+
+      const mergeXml = merges.length
+        ? `<mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>`
+        : '';
+
+      const sheetXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' +
+        '<sheetViews><sheetView workbookViewId="0"/></sheetViews>' +
+        '<sheetFormatPr defaultRowHeight="20"/>' +
+        colsXml +
+        sheetDataXml +
+        mergeXml +
+        '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>' +
+        '</worksheet>';
+
+      const stylesXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<fonts count="4">' +
+        '<font><sz val="10"/><color rgb="FF1E293B"/><name val="Arial"/></font>' +
+        '<font><b/><sz val="13"/><color rgb="FF0B4239"/><name val="Arial"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF0B4239"/><name val="Arial"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>' +
+        '</fonts>' +
+        '<fills count="4">' +
+        '<fill><patternFill patternType="none"/></fill>' +
+        '<fill><patternFill patternType="gray125"/></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF0F5A4E"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/></patternFill></fill>' +
+        '</fills>' +
+        '<borders count="2">' +
+        '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+        '</borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="7">' +
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        '</cellXfs>' +
+        '</styleSheet>';
+
+      const workbookXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets><sheet name="ThongKeBuoiDay" sheetId="1" r:id="rId1"/></sheets>' +
+        '</workbook>';
+      const workbookRelsXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        '</Relationships>';
+      const rootRelsXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>';
+      const contentTypesXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        '</Types>';
+
+      return this.buildZipBytes([
+        { name: '[Content_Types].xml', data: contentTypesXml },
+        { name: '_rels/.rels', data: rootRelsXml },
+        { name: 'xl/workbook.xml', data: workbookXml },
+        { name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml },
+        { name: 'xl/styles.xml', data: stylesXml },
+        { name: 'xl/worksheets/sheet1.xml', data: sheetXml },
+      ]);
+    },
+
+    exportTeachingStatsXlsx() {
+      const data = this.state.teachingStats;
+      if (!data) {
+        this.toast('Chưa có dữ liệu thống kê buổi dạy để xuất.', 'warning');
+        return;
+      }
+      try {
+        const bytes = this.buildTeachingStatsXlsxBytes(data);
+        const blob = new Blob([bytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const suffix = data.monthFilter ? data.monthFilter.replace('-', '_') : 'TatCa';
+        a.href = url;
+        a.download = `ThongKeBuoiDay_${suffix}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        this.toast('Đã xuất file Excel (.xlsx) thống kê buổi dạy thành công!', 'success');
+      } catch (err) {
+        this.toast('Không thể xuất file Excel: ' + (err.message || err), 'danger');
       }
     },
 

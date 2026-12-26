@@ -22,41 +22,49 @@ function apiGetUsers(token, monthFilter) {
   const targetMonth = String(monthFilter || '').trim(); // yyyy-MM (nếu để trống thì tính toàn bộ)
   const rows = readTable_(APP_CONFIG.SHEETS.USERS);
   const classes = readTable_(APP_CONFIG.SHEETS.CLASSES);
-  const attendance = readTable_(APP_CONFIG.SHEETS.ATTENDANCE);
 
-  // Thống kê lớp đang phụ trách theo từng TeacherID
-  const classByTeacher = {};
-  const classOwner = {};
+  const classById = {};
+  const ownerClassIdsByTeacher = {};
   classes.forEach(function (c) {
-    const tid = String(c.TeacherID || '').trim();
     const cid = String(c.ClassID || '').trim();
-    if (!tid) return;
-    classOwner[cid] = tid;
-    if (String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE') {
-      if (!classByTeacher[tid]) classByTeacher[tid] = [];
-      classByTeacher[tid].push(String(c.ClassName || cid));
+    const tid = String(c.TeacherID || '').trim();
+    if (!cid) return;
+    classById[cid] = c;
+    if (tid) {
+      if (!ownerClassIdsByTeacher[tid]) ownerClassIdsByTeacher[tid] = [];
+      ownerClassIdsByTeacher[tid].push(cid);
     }
   });
 
-  // Thống kê số buổi đã điểm danh (lọc theo tháng yyyy-MM nếu có chọn)
-  const taughtSets = {};
-  attendance.forEach(function (a) {
-    const status = String(a.Status || '').trim();
-    if (!status) return;
-    if (targetMonth && String(a.Date || '').indexOf(targetMonth) !== 0) return;
-    const cid = String(a.ClassID || '').trim();
-    const tid = classOwner[cid];
-    if (!tid) return;
-    const sno = String(a.SessionNo || a.Date || '').trim();
-    if (!sno) return;
-    if (!taughtSets[tid]) taughtSets[tid] = {};
-    taughtSets[tid][cid + '::' + sno] = true;
+  // Dùng chung bộ máy tính thống kê buổi dạy & giờ dạy chuẩn (khớp 100% với trang Thống kê buổi dạy)
+  const stats = computeTeachingStats_(auth.user, targetMonth, '', '');
+  const statsByTeacher = {};
+  (stats.byTeacher || []).forEach(function (t) {
+    statsByTeacher[String(t.TeacherID)] = {
+      sessions: t.SessionsTaught || 0,
+      hours: t.TotalHours || 0,
+    };
   });
 
   const safeUsers = rows.map(function (u) {
     const uid = String(u.UserID || '');
-    const assigned = classByTeacher[uid] || [];
-    const taughtCount = taughtSets[uid] ? Object.keys(taughtSets[uid]).length : 0;
+    const role = String(u.Role || APP_CONFIG.ROLES.TEACHER).toUpperCase();
+    const explicitIds = parseAllowedClassIds_(u.AllowedClasses);
+    const ownedIds = ownerClassIdsByTeacher[uid] || [];
+    const mergedIdSet = {};
+    explicitIds.concat(ownedIds).forEach(function (cid) {
+      if (classById[cid]) mergedIdSet[cid] = true;
+    });
+    const allowedClassIds = Object.keys(mergedIdSet);
+    const assigned = allowedClassIds
+      .filter(function (cid) {
+        return String((classById[cid] && classById[cid].Status) || 'ACTIVE').toUpperCase() === 'ACTIVE';
+      })
+      .map(function (cid) {
+        return String((classById[cid] && classById[cid].ClassName) || cid);
+      });
+
+    const tStat = statsByTeacher[uid] || { sessions: 0, hours: 0 };
     let email = String(u.Email || '').trim();
     if (!email && String(u.Username || '').indexOf('@') !== -1) {
       email = String(u.Username || '').trim();
@@ -65,7 +73,7 @@ function apiGetUsers(token, monthFilter) {
       UserID: uid,
       Username: String(u.Username || ''),
       FullName: String(u.FullName || ''),
-      Role: String(u.Role || APP_CONFIG.ROLES.TEACHER).toUpperCase(),
+      Role: role,
       Status: normalizeUserStatus_(u.Status),
       Email: email,
       Phone: formatPhoneText_(u.Phone),
@@ -73,9 +81,11 @@ function apiGetUsers(token, monthFilter) {
       Department: String(u.Department || '').trim(),
       JoinDate: String(u.JoinDate || '').trim(),
       Note: String(u.Note || '').trim(),
+      AllowedClassIds: role === APP_CONFIG.ROLES.ADMIN ? [] : allowedClassIds,
       AssignedClasses: assigned,
       ClassCount: assigned.length,
-      SessionsTaught: taughtCount,
+      SessionsTaught: tStat.sessions,
+      HoursTaught: tStat.hours,
     };
   });
 
@@ -84,6 +94,35 @@ function apiGetUsers(token, monthFilter) {
     data: safeUsers,
     resetRequests: getPendingResetRequests_(),
   };
+}
+
+/**
+ * Đồng bộ hai chiều giữa phân quyền lớp trên hồ sơ nhân viên (USERS.AllowedClasses)
+ * và cột giáo viên phụ trách lớp (CLASSES.TeacherID):
+ * - Nếu quản trị bỏ tích một lớp mà nhân viên này đang là TeacherID -> gỡ TeacherID của lớp đó.
+ * - Nếu tích chọn một lớp chưa có GV chính và nhân viên không phải Trợ giảng -> tự gán TeacherID.
+ */
+function syncUserClassPermissions_(userId, selectedClassIds, position) {
+  const uid = String(userId || '').trim();
+  if (!uid) return;
+  const selectedSet = {};
+  (selectedClassIds || []).forEach(function (cid) {
+    const clean = String(cid || '').trim();
+    if (clean) selectedSet[clean] = true;
+  });
+
+  const isTA = /trợ\s*giảng|lễ\s*tân/i.test(String(position || ''));
+  const classes = readTable_(APP_CONFIG.SHEETS.CLASSES, true);
+  classes.forEach(function (c) {
+    const cid = String(c.ClassID || '').trim();
+    const curTid = String(c.TeacherID || '').trim();
+    if (!cid) return;
+    if (!selectedSet[cid] && curTid === uid) {
+      updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, c._rowIndex, 'TeacherID', '');
+    } else if (selectedSet[cid] && !curTid && !isTA) {
+      updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, c._rowIndex, 'TeacherID', uid);
+    }
+  });
 }
 
 function generateStaffUsernameFromName_(fullName, existingUsers) {
@@ -193,6 +232,9 @@ function apiCreateUser(token, payload) {
       }
     }
 
+    const allowedClassIds =
+      role === APP_CONFIG.ROLES.ADMIN ? [] : parseAllowedClassIds_(payload && payload.AllowedClasses);
+
     const record = {
       UserID: generateId_('USR'),
       Username: username,
@@ -206,9 +248,13 @@ function apiCreateUser(token, payload) {
       Department: department || (role === APP_CONFIG.ROLES.ADMIN ? 'Ban quản lý' : 'Giảng dạy'),
       JoinDate: joinDate,
       Note: note,
+      AllowedClasses: allowedClassIds.join(','),
     };
 
     appendRecord_(APP_CONFIG.SHEETS.USERS, record);
+    if (role !== APP_CONFIG.ROLES.ADMIN) {
+      syncUserClassPermissions_(record.UserID, allowedClassIds, record.Position);
+    }
 
     return {
       ok: true,
@@ -287,6 +333,14 @@ function apiUpdateUser(token, payload) {
       }
     }
 
+    const hasAllowedPayload = payload && payload.AllowedClasses !== undefined;
+    const allowedClassIds =
+      role === APP_CONFIG.ROLES.ADMIN
+        ? []
+        : hasAllowedPayload
+          ? parseAllowedClassIds_(payload.AllowedClasses)
+          : parseAllowedClassIds_(target.AllowedClasses);
+
     const updates = {
       FullName: fullName,
       Role: role,
@@ -297,9 +351,13 @@ function apiUpdateUser(token, payload) {
       Department: department,
       JoinDate: joinDate,
       Note: note,
+      AllowedClasses: allowedClassIds.join(','),
     };
 
     updateRowByIndex_(APP_CONFIG.SHEETS.USERS, target._rowIndex, updates);
+    if (role !== APP_CONFIG.ROLES.ADMIN && hasAllowedPayload) {
+      syncUserClassPermissions_(userId, allowedClassIds, position);
+    }
 
     return { ok: true, data: { UserID: userId } };
   } finally {

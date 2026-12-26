@@ -1,0 +1,183 @@
+<section id="page-teaching-stats" class="page">
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 id="ts-page-title" class="page-header__title">Thống kê buổi dạy giáo viên</h1>
+        <p id="ts-page-sub" class="page-header__sub">
+          Tự động tổng hợp số buổi &amp; số giờ giảng dạy ngay sau khi điểm danh học viên cho lớp phụ trách.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <button type="button" class="btn-hk-outline" onclick="App.loadTeachingStats(true, true)">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Làm mới</span>
+        </button>
+        <button type="button" class="btn-hk" onclick="App.exportTeachingStatsXlsx()">
+          <i class="bi bi-file-earmark-spreadsheet"></i>
+          <span>Xuất Excel</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Thanh lọc tháng / giáo viên / lớp -->
+    <div class="toolbar-card no-print">
+      <div class="toolbar-group">
+        <div style="display: inline-flex; align-items: center; gap: 6px;">
+          <input
+            id="ts-month-filter"
+            type="month"
+            class="form-control"
+            style="width: auto; min-width: 158px;"
+            onchange="App.loadTeachingStats(false, true)"
+            title="Chọn tháng thống kê buổi dạy"
+            aria-label="Chọn tháng thống kê"
+          />
+          <button
+            type="button"
+            class="btn-hk-outline btn-sm"
+            onclick="App.setTeachingStatsMonth('current')"
+            title="Xem tháng hiện tại"
+          >
+            Tháng này
+          </button>
+          <button
+            type="button"
+            class="btn-hk-outline btn-sm"
+            onclick="App.setTeachingStatsMonth('all')"
+            title="Xem tất cả thời gian"
+          >
+            Tất cả
+          </button>
+        </div>
+
+        <select
+          id="ts-teacher-filter"
+          class="form-select"
+          data-roles="ADMIN"
+          style="width: auto; min-width: 190px;"
+          onchange="App.loadTeachingStats(false, true)"
+        >
+          <option value="">Tất cả giáo viên</option>
+        </select>
+
+        <select
+          id="ts-class-filter"
+          class="form-select"
+          style="width: auto; min-width: 190px;"
+          onchange="App.loadTeachingStats(false, true)"
+        >
+          <option value="">Tất cả lớp học</option>
+        </select>
+      </div>
+      <span id="ts-period-badge" class="badge-hk badge-hk--brand">—</span>
+    </div>
+
+    <!-- 4 KPI thống kê buổi dạy -->
+    <div class="stat-grid">
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--brand">
+          <i class="bi bi-journal-check"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Tổng buổi đã dạy</div>
+          <div id="ts-kpi-sessions" class="stat-card__value">—</div>
+          <div id="ts-kpi-sessions-hint" class="stat-card__hint">Đã ghi nhận từ điểm danh</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--accent">
+          <i class="bi bi-clock-history"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Tổng giờ giảng dạy</div>
+          <div id="ts-kpi-hours" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Tính theo giờ từng thứ</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--info">
+          <i class="bi bi-easel2-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Lớp có buổi dạy</div>
+          <div id="ts-kpi-classes" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Trong kỳ đang xem</div>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-card__icon stat-card__icon--success">
+          <i class="bi bi-people-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Chuyên cần trung bình</div>
+          <div id="ts-kpi-rate" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Tỷ lệ học viên đi học</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bảng 1: Tổng hợp theo giáo viên (Admin) HOẶC Tổng hợp theo lớp (Giáo viên) -->
+    <div class="table-card">
+      <div style="padding: 14px 18px 10px; border-bottom: 1px solid var(--hk-border); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+        <div>
+          <h2 id="ts-summary-title" class="section-card__title">Tổng hợp buổi dạy theo giáo viên</h2>
+          <p id="ts-summary-sub" class="section-card__sub">Bấm vào từng giáo viên để lọc nhanh chi tiết các buổi đã dạy bên dưới.</p>
+        </div>
+        <span id="ts-summary-count" class="badge-hk badge-hk--muted">0</span>
+      </div>
+      <div class="hk-table-wrap hk-table-wrap--mobile-compact">
+        <table class="hk-table">
+          <thead id="ts-summary-thead"></thead>
+          <tbody id="ts-summary-tbody">
+            <tr>
+              <td colspan="6">
+                <div class="empty-state">
+                  <i class="bi bi-hourglass-split"></i>
+                  Đang tải thống kê buổi dạy...
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Bảng 2: Nhật ký chi tiết từng buổi đã dạy -->
+    <div class="table-card">
+      <div style="padding: 14px 18px 10px; border-bottom: 1px solid var(--hk-border); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+        <div>
+          <h2 class="section-card__title">Chi tiết các buổi đã dạy</h2>
+          <p class="section-card__sub">Mỗi buổi được ghi nhận tự động khi điểm danh học viên của lớp.</p>
+        </div>
+        <span id="ts-sessions-count" class="badge-hk badge-hk--brand">0 buổi</span>
+      </div>
+      <div class="hk-table-wrap hk-table-wrap--mobile-compact">
+        <table class="hk-table">
+          <thead>
+            <tr>
+              <th>Ngày học &amp; Thứ</th>
+              <th>Khung giờ</th>
+              <th>Lớp học &amp; Buổi</th>
+              <th id="ts-col-teacher-head">Giáo viên</th>
+              <th>Chuyên cần</th>
+              <th class="hk-col-mobile-hide">Ghi nhận</th>
+            </tr>
+          </thead>
+          <tbody id="ts-sessions-tbody">
+            <tr>
+              <td colspan="6">
+                <div class="empty-state">
+                  <i class="bi bi-hourglass-split"></i>
+                  Đang tải chi tiết buổi dạy...
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>

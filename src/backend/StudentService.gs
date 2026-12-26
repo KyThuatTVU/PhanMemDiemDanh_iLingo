@@ -6,30 +6,47 @@ function apiGetStudents(token, classId) {
   const auth = requireAuth_(token);
   if (!auth.ok) return auth;
 
+  const isAdmin = String(auth.user.Role || '').toUpperCase() === APP_CONFIG.ROLES.ADMIN;
   const classes = readTable_(APP_CONFIG.SHEETS.CLASSES);
   const classMap = {};
+  const allowedClassIds = {};
   classes.forEach(function (c) {
-    classMap[String(c.ClassID)] = c.ClassName || c.ClassID;
+    const cid = String(c.ClassID || '').trim();
+    classMap[cid] = c.ClassName || cid;
+    if (isAdmin || isClassOwnedByUser_(c, auth.user)) {
+      allowedClassIds[cid] = true;
+    }
   });
 
-  let students = readTable_(APP_CONFIG.SHEETS.STUDENTS).map(function (s) {
-    let phone = String(s.ParentPhone || '').trim();
-    if (/^[1-9]\d{8}$/.test(phone)) phone = '0' + phone;
-    return {
-      StudentID: String(s.StudentID || ''),
-      FullName: String(s.FullName || '').trim(),
-      DOB: String(s.DOB || '').trim(),
-      ParentPhone: phone,
-      ClassID: String(s.ClassID || '').trim(),
-      ClassName: classMap[String(s.ClassID)] || s.ClassID || 'Chưa xếp lớp',
-      Status: String(s.Status || 'ACTIVE').toUpperCase(),
-      Note: String(s.Note || '').trim(),
-    };
-  });
+  const targetClassId = String(classId || '').trim();
+  if (!isAdmin && targetClassId && !allowedClassIds[targetClassId]) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Bạn không có quyền xem danh sách học viên của lớp này.' };
+  }
 
-  if (classId) {
+  let students = readTable_(APP_CONFIG.SHEETS.STUDENTS)
+    .filter(function (s) {
+      if (isAdmin) return true;
+      return !!allowedClassIds[String(s.ClassID || '').trim()];
+    })
+    .map(function (s) {
+      let phone = String(s.ParentPhone || '').trim();
+      if (/^[1-9]\d{8}$/.test(phone)) phone = '0' + phone;
+      const cid = String(s.ClassID || '').trim();
+      return {
+        StudentID: String(s.StudentID || ''),
+        FullName: String(s.FullName || '').trim(),
+        DOB: String(s.DOB || '').trim(),
+        ParentPhone: phone,
+        ClassID: cid,
+        ClassName: classMap[cid] || cid || 'Chưa xếp lớp',
+        Status: String(s.Status || 'ACTIVE').toUpperCase(),
+        Note: String(s.Note || '').trim(),
+      };
+    });
+
+  if (targetClassId) {
     students = students.filter(function (s) {
-      return String(s.ClassID) === String(classId);
+      return String(s.ClassID) === targetClassId;
     });
   }
   return { ok: true, data: students };
