@@ -206,6 +206,7 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
           customTimeSlot: String(r.CustomTimeSlot || '').trim(),
           overrideNote: String(r.OverrideNote || '').trim(),
           allowUnlock: String(r.AllowUnlock || '').trim().toUpperCase() === 'TRUE' ? 'TRUE' : '',
+          sessionStatus: String(r.SessionStatus || '').trim().toUpperCase(),
         };
       }
     }
@@ -251,12 +252,14 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
     let customTimeSlot = '';
     let overrideNote = '';
     let allowUnlock = '';
+    let sessionStatus = '';
 
     if (preserveOverrides && s <= oldTotal) {
       customDateIso = prev.customDateIso && prev.customDateIso !== item.isoDate ? prev.customDateIso : '';
       customTimeSlot = prev.customTimeSlot || '';
       overrideNote = prev.overrideNote || '';
       allowUnlock = prev.allowUnlock || '';
+      sessionStatus = prev.sessionStatus || '';
     } else if (preserveOverrides && extendedIsoBySno[s]) {
       customDateIso = extendedIsoBySno[s] !== item.isoDate ? extendedIsoBySno[s] : '';
       overrideNote = customDateIso ? 'Nối tiếp sau lịch đã đẩy' : '';
@@ -296,6 +299,7 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
       CustomTimeSlot: customTimeSlot,
       OverrideNote: overrideNote,
       AllowUnlock: allowUnlock,
+      SessionStatus: sessionStatus,
     });
   }
 

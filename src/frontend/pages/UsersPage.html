@@ -88,6 +88,13 @@
       </div>
     </div>
 
+    <!-- Cảnh báo giáo viên đang làm việc nhưng chưa phân quyền lớp học (đang bị chặn đăng nhập) -->
+    <div
+      id="users-unassigned-banner"
+      class="att-today-banner att-today-banner--pending hidden no-print"
+      role="alert"
+    ></div>
+
     <!-- Thanh tìm kiếm & lọc -->
     <div class="toolbar-card no-print">
       <div class="toolbar-group">
@@ -302,6 +309,15 @@
                 <span id="uf-classes-count" class="badge-hk badge-hk--brand">0 lớp</span>
               </div>
               <div id="uf-classes-list" class="user-classes-list"></div>
+              <div
+                id="uf-no-class-warn"
+                class="schedule-preview-box schedule-preview-box--warn hidden"
+                style="margin-top: 8px; font-size: 12px;"
+              >
+                <i class="bi bi-shield-exclamation" style="margin-right: 4px;"></i>
+                <strong>Lưu ý:</strong> Giáo viên chưa được phân quyền ít nhất 1 lớp đang mở sẽ
+                <strong>không thể đăng nhập</strong> vào phần mềm cho đến khi được phân lớp dạy.
+              </div>
             </div>
           </div>
 

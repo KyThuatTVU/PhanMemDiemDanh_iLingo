@@ -677,6 +677,7 @@ function resolveClassSessions_(cls, classSessionRows) {
   let minIso = '';
   let maxIso = '';
   let hasOverrides = false;
+  let cancelledCount = 0;
 
   for (let s = 1; s <= totalSessions; s++) {
     const autoItem = autoSched.configured ? autoSched.sessions[s] : null;
@@ -720,12 +721,17 @@ function resolveClassSessions_(cls, classSessionRows) {
       durationHours = calcTimeRangeDurationHours_(startTime, endTime);
     }
 
-    const allowUnlock = meta ? String(meta.AllowUnlock || '').trim().toUpperCase() === 'TRUE' : false;
+    const sessionStatus = meta ? String(meta.SessionStatus || '').trim().toUpperCase() : '';
+    const isCancelled = sessionStatus === 'CANCELLED';
+    const allowUnlock = isCancelled ? false : (meta ? String(meta.AllowUnlock || '').trim().toUpperCase() === 'TRUE' : false);
     const overrideNote = meta ? String(meta.OverrideNote || '').trim() : '';
     const substitute = meta ? String(meta.SubstituteTeacher || '').trim() : '';
     const teacherId = meta ? String(meta.TeacherID || '').trim() : '';
 
-    if (isRescheduled || !!customSlotRaw || allowUnlock) {
+    if (isCancelled) {
+      cancelledCount++;
+    }
+    if (isRescheduled || !!customSlotRaw || allowUnlock || isCancelled) {
       hasOverrides = true;
     }
     if (effectiveIso) {
@@ -752,6 +758,8 @@ function resolveClassSessions_(cls, classSessionRows) {
       customTimeSlot: customSlotRaw,
       overrideNote: overrideNote,
       allowUnlock: allowUnlock,
+      sessionStatus: sessionStatus,
+      isCancelled: isCancelled,
     };
   }
 
@@ -772,6 +780,8 @@ function resolveClassSessions_(cls, classSessionRows) {
     scheduleLabel: autoSched.scheduleLabel,
     sessions: sessions,
     hasOverrides: hasOverrides,
+    cancelledCount: cancelledCount,
+    activeSessionCount: Math.max(0, totalSessions - cancelledCount),
   };
 }
 

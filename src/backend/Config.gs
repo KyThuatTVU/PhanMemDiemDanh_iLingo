@@ -75,6 +75,7 @@ const APP_CONFIG = {
       'CustomTimeSlot',
       'OverrideNote',
       'AllowUnlock',
+      'SessionStatus',
     ],
     STUDENT_COURSE_NOTES: [
       'NoteKey',

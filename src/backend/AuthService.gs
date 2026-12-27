@@ -33,6 +33,25 @@ function isPrimaryAdmin_(userObj) {
   return uid === primaryId || uname === primaryEmail || (!!email && email === primaryEmail);
 }
 
+/**
+ * Lấy danh sách mã lớp đang mở (ACTIVE) mà giáo viên được phân quyền (qua AllowedClasses hoặc TeacherID của lớp).
+ */
+function getTeacherActiveClassIds_(userObj) {
+  if (!userObj) return [];
+  const role = String(userObj.Role || '').trim().toUpperCase();
+  if (role === APP_CONFIG.ROLES.ADMIN) return ['*'];
+  const classes = readTable_(APP_CONFIG.SHEETS.CLASSES);
+  const result = [];
+  classes.forEach(function (c) {
+    if (String(c.Status || 'ACTIVE').trim().toUpperCase() !== 'ACTIVE') return;
+    if (isClassOwnedByUser_(c, userObj)) {
+      const cid = String(c.ClassID || '').trim();
+      if (cid) result.push(cid);
+    }
+  });
+  return result;
+}
+
 function createSession_(userObj) {
   const token = Utilities.getUuid().replace(/-/g, '') + '_' + Date.now();
   const sessionData = {
@@ -94,6 +113,14 @@ function requireAuth_(token, allowedRoles) {
       };
     }
     const liveRole = String(live.Role || APP_CONFIG.ROLES.TEACHER).trim().toUpperCase();
+    if (liveRole !== APP_CONFIG.ROLES.ADMIN && getTeacherActiveClassIds_(live).length === 0) {
+      CacheService.getScriptCache().remove(sessionKey_(token));
+      return {
+        ok: false,
+        code: 'UNAUTHORIZED',
+        error: 'Tài khoản giáo viên của bạn chưa được phân quyền lớp học đang mở nào. Vui lòng liên hệ Quản lý trung tâm để được phân lớp dạy.',
+      };
+    }
     const liveName = String(live.FullName || live.Username || user.FullName);
     const liveEmail = String(live.Email || '').trim();
     const liveIsPrimary = isPrimaryAdmin_(live);
@@ -148,6 +175,14 @@ function apiLogin(username, password) {
     const status = String(found.Status || 'ACTIVE').trim().toUpperCase();
     if (status !== 'ACTIVE') {
       return { ok: false, error: 'Tài khoản này đang tạm nghỉ hoặc bị khóa. Vui lòng liên hệ quản lý trung tâm.' };
+    }
+
+    const foundRole = String(found.Role || APP_CONFIG.ROLES.TEACHER).trim().toUpperCase();
+    if (foundRole !== APP_CONFIG.ROLES.ADMIN && getTeacherActiveClassIds_(found).length === 0) {
+      return {
+        ok: false,
+        error: 'Tài khoản của bạn chưa được Quản trị viên phân quyền lớp học đang mở nào. Vui lòng liên hệ Quản lý trung tâm để phân lớp dạy trước khi đăng nhập.',
+      };
     }
 
     const session = createSession_(found);

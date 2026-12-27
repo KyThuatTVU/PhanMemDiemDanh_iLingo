@@ -779,6 +779,8 @@ function buildWorkspaceData_(user) {
       openingEndIso: resolved.endIso,
       scheduleLabel: resolved.scheduleLabel,
       hasOverrides: resolved.hasOverrides,
+      cancelledCount: resolved.cancelledCount || 0,
+      activeSessionCount: resolved.activeSessionCount || totalSessions,
       sessions: sessions,
       students: gridStudents,
     };
@@ -1025,7 +1027,7 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
   let matchedSessionNo = 0;
   Object.keys(batchResolved.sessions).forEach(function (k) {
     const it = batchResolved.sessions[k];
-    if (it && (it.isoDate === todayIsoCheck || it.allowUnlock) && !matchedSessionNo) {
+    if (it && !it.isCancelled && (it.isoDate === todayIsoCheck || it.allowUnlock) && !matchedSessionNo) {
       matchedSessionNo = parseInt(k, 10);
     }
   });
@@ -1240,6 +1242,8 @@ function apiGetAttendanceGrid(token, classId) {
       openingEndIso: resolved.endIso,
       scheduleLabel: resolved.scheduleLabel,
       hasOverrides: resolved.hasOverrides,
+      cancelledCount: resolved.cancelledCount || 0,
+      activeSessionCount: resolved.activeSessionCount || totalSessions,
       sessions: sessions,
       students: students,
     },
@@ -1319,6 +1323,19 @@ function apiSaveAttendanceGrid(token, payload) {
       }
 
       const effItem = resolved.sessions[sno] || null;
+      if (effItem && effItem.isCancelled) {
+        return {
+          ok: false,
+          error:
+            'Buổi ' +
+            sno +
+            ' (' +
+            (effItem.date || '') +
+            ') đã được báo NGHỈ' +
+            (effItem.overrideNote ? ' (' + effItem.overrideNote + ')' : '') +
+            ' — không thể điểm danh.',
+        };
+      }
       const sIso = effItem ? effItem.isoDate : '';
       const isUnlocked = !!(effItem && effItem.allowUnlock);
       if (!isUnlocked && (!sIso || sIso !== todayIso)) {
@@ -1390,6 +1407,7 @@ function apiSaveAttendanceGrid(token, payload) {
           CustomTimeSlot: String(prev.CustomTimeSlot || '').trim(),
           OverrideNote: String(prev.OverrideNote || '').trim(),
           AllowUnlock: String(prev.AllowUnlock || '').trim(),
+          SessionStatus: String(prev.SessionStatus || '').trim(),
         };
       });
     }
@@ -1455,6 +1473,7 @@ function apiSaveAttendanceGrid(token, payload) {
             CustomTimeSlot: String(prev.CustomTimeSlot || '').trim(),
             OverrideNote: String(prev.OverrideNote || '').trim(),
             AllowUnlock: String(prev.AllowUnlock || '').trim(),
+            SessionStatus: String(prev.SessionStatus || '').trim(),
           };
         } else {
           sessionUpsertMap[sno].TeacherID = classTeacherId;
@@ -1598,7 +1617,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
   if (!cid) {
     return { ok: false, error: 'Thiếu mã lớp học.' };
   }
-  if (action !== 'reset_all' && (isNaN(sno) || sno < 1)) {
+  if (action !== 'reset_all' && action !== 'add_makeup_session' && (isNaN(sno) || sno < 1)) {
     return { ok: false, error: 'Thiếu số thứ tự buổi học cần điều chỉnh.' };
   }
 
@@ -1616,8 +1635,8 @@ function apiUpdateClassSessionSchedule(token, payload) {
       return { ok: false, error: 'Lớp học này đã đóng sổ — không thể điều chỉnh lịch buổi học.' };
     }
 
-    const totalSessions = parseInt(cls.TotalSessions, 10) || 16;
-    if (action !== 'reset_all' && sno > totalSessions) {
+    let totalSessions = parseInt(cls.TotalSessions, 10) || 16;
+    if (action !== 'reset_all' && action !== 'add_makeup_session' && sno > totalSessions) {
       return { ok: false, error: 'Số buổi không hợp lệ (lớp có ' + totalSessions + ' buổi).' };
     }
 
@@ -1639,9 +1658,73 @@ function apiUpdateClassSessionSchedule(token, payload) {
 
     const recordsToSave = [];
     const updatedDateBySno = {};
+    let nextTotalSessions = totalSessions;
     let summaryMessage = 'Đã cập nhật lịch buổi học.';
 
-    if (action === 'reschedule') {
+    if (action === 'add_makeup_session') {
+      if (totalSessions >= 60) {
+        return { ok: false, error: 'Lớp đã đạt tối đa 60 buổi mỗi khóa — không thể thêm buổi mới.' };
+      }
+      const newDateIso = normalizeSessionDateIso_(payload.newDateIso);
+      if (!newDateIso) {
+        return { ok: false, error: 'Vui lòng chọn ngày học bù hợp lệ.' };
+      }
+      const startTime = String(payload.startTime || '').trim();
+      const endTime = String(payload.endTime || '').trim();
+      if ((startTime && !endTime) || (!startTime && endTime)) {
+        return { ok: false, error: 'Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ (hoặc để trống cả hai để giữ giờ mặc định).' };
+      }
+      if (startTime && endTime && endTime <= startTime) {
+        return { ok: false, error: 'Giờ kết thúc (' + endTime + ') phải sau Giờ bắt đầu (' + startTime + ').' };
+      }
+
+      const newSno = totalSessions + 1;
+      nextTotalSessions = newSno;
+      const dow = getIsoWeekday_(newDateIso);
+
+      let fallbackSlot = { start: '', end: '' };
+      if (autoSched.dayTimes && autoSched.dayTimes[dow] && (autoSched.dayTimes[dow].start || autoSched.dayTimes[dow].end)) {
+        fallbackSlot = autoSched.dayTimes[dow];
+      } else if (autoSched.weekdays && autoSched.weekdays.length > 0) {
+        fallbackSlot = autoSched.dayTimes[autoSched.weekdays[0]] || { start: '', end: '' };
+      }
+      const defaultRange =
+        fallbackSlot.start && fallbackSlot.end ? fallbackSlot.start + '-' + fallbackSlot.end : '';
+      const inputRange = startTime && endTime ? startTime + '-' + endTime : '';
+      const customTimeSlot = inputRange && inputRange !== defaultRange ? inputRange : '';
+      const finalRange = inputRange || defaultRange || '';
+      const finalHours = finalRange ? parseTimeSlotRange_(finalRange).durationHours : 0;
+      const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
+      const overrideNote = String(payload.overrideNote || '').trim() || ('Buổi học bù / bổ sung ngày ' + formatIsoToShortDate_(newDateIso));
+
+      recordsToSave.push({
+        SessionKey: cid + '::S' + newSno,
+        ClassID: cid,
+        SessionNo: newSno,
+        SessionDate: "'" + formatIsoToShortDate_(newDateIso),
+        SubstituteTeacher: '',
+        UpdatedBy: auth.user.UserID,
+        UpdatedAt: nowStr,
+        TeacherID: '',
+        TimeSlot: finalRange,
+        DurationHours: finalHours,
+        CustomDateIso: newDateIso,
+        CustomTimeSlot: customTimeSlot,
+        OverrideNote: overrideNote,
+        AllowUnlock: allowUnlock ? 'TRUE' : '',
+        SessionStatus: '',
+      });
+      summaryMessage =
+        'Đã mở thêm Buổi ' +
+        newSno +
+        ' (' +
+        formatWeekdayVn_(dow, true) +
+        ' ' +
+        formatIsoToVnDate_(newDateIso) +
+        ') cho lớp' +
+        (allowUnlock ? ' và mở khóa điểm danh ngay' : '') +
+        '.';
+    } else if (action === 'reschedule') {
       const newDateIso = normalizeSessionDateIso_(payload.newDateIso);
       if (!newDateIso) {
         return { ok: false, error: 'Vui lòng chọn ngày học mới hợp lệ.' };
@@ -1695,6 +1778,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
         CustomTimeSlot: customTimeSlot,
         OverrideNote: overrideNote,
         AllowUnlock: allowUnlock ? 'TRUE' : '',
+        SessionStatus: '',
       });
       updatedDateBySno[sno] = newDateIso;
       summaryMessage =
@@ -1711,26 +1795,27 @@ function apiUpdateClassSessionSchedule(token, payload) {
       if (isNaN(shiftCount) || shiftCount < 1) shiftCount = 1;
       if (shiftCount > 10) shiftCount = 10;
 
-      // Bảo vệ dữ liệu: kiểm tra từ buổi sno trở đi đã có dữ liệu điểm danh chưa
+      // Kiểm tra dữ liệu điểm danh hiện có tại buổi sno và các buổi sau sno
       const attRows = readTable_(APP_CONFIG.SHEETS.ATTENDANCE, true).filter(function (a) {
         return String(a.ClassID) === cid && !!String(a.Status || '').trim();
       });
+      let currentHasMarks = false;
       let firstMarkedAfter = 0;
       attRows.forEach(function (a) {
         const n = parseInt(a.SessionNo, 10);
-        if (!isNaN(n) && n >= sno && (!firstMarkedAfter || n < firstMarkedAfter)) {
+        if (n === sno) currentHasMarks = true;
+        if (!isNaN(n) && n > sno && (!firstMarkedAfter || n < firstMarkedAfter)) {
           firstMarkedAfter = n;
         }
       });
-      if (firstMarkedAfter > 0) {
+
+      if (currentHasMarks) {
         return {
           ok: false,
           error:
             'Buổi ' +
-            firstMarkedAfter +
-            ' đã có dữ liệu điểm danh nên không thể đẩy lùi hàng loạt từ Buổi ' +
             sno +
-            '. Vui lòng đổi ngày riêng từng buổi hoặc xóa dữ liệu nhầm trước.',
+            ' đã có dữ liệu điểm danh nên không thể báo nghỉ. Nếu chấm nhầm, hãy xóa dữ liệu điểm danh của buổi này trước.',
         };
       }
 
@@ -1740,78 +1825,167 @@ function apiUpdateClassSessionSchedule(token, payload) {
         return { ok: false, error: 'Không xác định được ngày hiện tại của Buổi ' + sno + '.' };
       }
 
-      const countToAssign = totalSessions - sno + 1;
-      // Bỏ qua ngày baseIso (đã là 1 buổi nghỉ) + thêm (shiftCount - 1) buổi trùng thứ kế tiếp
-      const shiftedDates = generateNextScheduledDates_(
-        baseIso,
-        autoSched.weekdays,
-        countToAssign,
-        shiftCount - 1
-      );
-      if (shiftedDates.length < countToAssign) {
-        return { ok: false, error: 'Không thể tính lịch đẩy lùi cho lớp học này.' };
-      }
-
       const reasonRaw = String(payload.overrideNote || '').trim();
       const baseShort = formatIsoToShortDate_(baseIso);
-      const firstNote = reasonRaw || ('Nghỉ ' + baseShort + ' — đẩy lùi lịch');
-      const followNote = reasonRaw
-        ? reasonRaw + ' (đẩy lịch)'
-        : 'Đẩy lịch sau ngày nghỉ ' + baseShort;
 
-      for (let i = 0; i < countToAssign; i++) {
-        const curSno = sno + i;
-        const newIso = shiftedDates[i];
-        const dow = getIsoWeekday_(newIso);
-        const autoItem = autoSched.sessions[curSno] || {};
-        const prev = existingBySno[curSno] || {};
-
-        const daySlot = (autoSched.dayTimes && autoSched.dayTimes[dow]) || {
-          start: autoItem.startTime || '',
-          end: autoItem.endTime || '',
-        };
-        const timeRange =
-          daySlot.start && daySlot.end ? daySlot.start + '-' + daySlot.end : daySlot.start || daySlot.end || '';
-        const durationHours = calcTimeRangeDurationHours_(daySlot.start, daySlot.end);
-        const customDateIso = autoItem.isoDate && newIso === autoItem.isoDate ? '' : newIso;
-
+      if (firstMarkedAfter > 0) {
+        // Trường hợp thực tế: Buổi nghỉ đã qua và GV đã điểm danh buổi sau rồi (VD nghỉ T3 14/04, T5 16/04 đã điểm danh).
+        // -> Đánh dấu Buổi sno là NGHỈ (CANCELLED) + tự động nối thêm 1 buổi bù ở cuối khóa theo đúng lịch T3-T5!
+        if (totalSessions >= 60) {
+          return { ok: false, error: 'Lớp đã đạt tối đa 60 buổi — không thể tự kéo dài thêm buổi bù cuối khóa.' };
+        }
+        const prevCur = existingBySno[sno] || {};
         recordsToSave.push({
-          SessionKey: cid + '::S' + curSno,
+          SessionKey: cid + '::S' + sno,
           ClassID: cid,
-          SessionNo: curSno,
-          SessionDate: "'" + formatIsoToShortDate_(newIso),
-          SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+          SessionNo: sno,
+          SessionDate: "'" + baseShort,
+          SubstituteTeacher: String(prevCur.SubstituteTeacher || '').trim(),
           UpdatedBy: auth.user.UserID,
           UpdatedAt: nowStr,
-          TeacherID: String(prev.TeacherID || '').trim(),
-          TimeSlot: timeRange,
-          DurationHours: durationHours,
-          CustomDateIso: customDateIso,
-          CustomTimeSlot: '',
-          OverrideNote: i === 0 ? firstNote : followNote,
-          AllowUnlock: String(prev.AllowUnlock || '').trim(),
+          TeacherID: String(prevCur.TeacherID || '').trim(),
+          TimeSlot: baseItem.timeRange || '',
+          DurationHours: baseItem.durationHours || 0,
+          CustomDateIso: String(prevCur.CustomDateIso || '').trim(),
+          CustomTimeSlot: String(prevCur.CustomTimeSlot || '').trim(),
+          OverrideNote: reasonRaw || ('Nghỉ ngày ' + baseShort),
+          AllowUnlock: '',
+          SessionStatus: 'CANCELLED',
         });
-        updatedDateBySno[curSno] = newIso;
-      }
 
-      const lastNewIso = shiftedDates[shiftedDates.length - 1];
-      summaryMessage =
-        'Đã báo nghỉ ' +
-        shiftCount +
-        ' buổi từ ' +
-        formatIsoToVnDate_(baseIso) +
-        ': Buổi ' +
-        sno +
-        ' dời sang ' +
-        formatIsoToVnDate_(shiftedDates[0]) +
-        ', buổi cuối (' +
-        totalSessions +
-        ') kết thúc ' +
-        formatIsoToVnDate_(lastNewIso) +
-        '.';
+        // Tìm ngày kết thúc thực tế lớn nhất hiện tại để nối thêm 1 buổi bù cuối khóa
+        let lastEffIso = baseIso;
+        for (let s = 1; s <= totalSessions; s++) {
+          const it = resolved.sessions[s];
+          if (it && it.isoDate && it.isoDate > lastEffIso) lastEffIso = it.isoDate;
+        }
+        const extraDates = generateNextScheduledDates_(lastEffIso, autoSched.weekdays, 1, 0);
+        if (extraDates.length === 0) {
+          return { ok: false, error: 'Không thể tính ngày bù cuối khóa cho lớp học này.' };
+        }
+        const extraIso = extraDates[0];
+        const extraDow = getIsoWeekday_(extraIso);
+        const extraSlot = (autoSched.dayTimes && autoSched.dayTimes[extraDow]) || {
+          start: baseItem.startTime || '',
+          end: baseItem.endTime || '',
+        };
+        const extraTimeRange =
+          extraSlot.start && extraSlot.end
+            ? extraSlot.start + '-' + extraSlot.end
+            : extraSlot.start || extraSlot.end || '';
+        const extraHours = calcTimeRangeDurationHours_(extraSlot.start, extraSlot.end);
+        const newSno = totalSessions + 1;
+        nextTotalSessions = newSno;
+
+        recordsToSave.push({
+          SessionKey: cid + '::S' + newSno,
+          ClassID: cid,
+          SessionNo: newSno,
+          SessionDate: "'" + formatIsoToShortDate_(extraIso),
+          SubstituteTeacher: '',
+          UpdatedBy: auth.user.UserID,
+          UpdatedAt: nowStr,
+          TeacherID: '',
+          TimeSlot: extraTimeRange,
+          DurationHours: extraHours,
+          CustomDateIso: extraIso,
+          CustomTimeSlot: '',
+          OverrideNote: 'Kéo dài bù cho Buổi ' + sno + ' nghỉ ' + baseShort,
+          AllowUnlock: '',
+          SessionStatus: '',
+        });
+
+        summaryMessage =
+          'Đã đánh dấu Buổi ' +
+          sno +
+          ' (' +
+          formatIsoToVnDate_(baseIso) +
+          ') là NGHỈ và tự động kéo dài thêm 1 buổi cuối khóa (Buổi ' +
+          newSno +
+          ': ' +
+          formatWeekdayVn_(extraDow, true) +
+          ' ' +
+          formatIsoToVnDate_(extraIso) +
+          ').';
+      } else {
+        // Trường hợp chưa điểm danh các buổi sau -> Đẩy lùi toàn bộ từ buổi sno trở đi theo đúng thứ học cố định
+        const countToAssign = totalSessions - sno + 1;
+        const shiftedDates = generateNextScheduledDates_(
+          baseIso,
+          autoSched.weekdays,
+          countToAssign,
+          shiftCount - 1
+        );
+        if (shiftedDates.length < countToAssign) {
+          return { ok: false, error: 'Không thể tính lịch đẩy lùi cho lớp học này.' };
+        }
+
+        const firstNote = reasonRaw || ('Nghỉ ' + baseShort + ' — đẩy lùi lịch');
+        const followNote = reasonRaw
+          ? reasonRaw + ' (đẩy lịch)'
+          : 'Đẩy lịch sau ngày nghỉ ' + baseShort;
+
+        for (let i = 0; i < countToAssign; i++) {
+          const curSno = sno + i;
+          const newIso = shiftedDates[i];
+          const dow = getIsoWeekday_(newIso);
+          const autoItem = autoSched.sessions[curSno] || {};
+          const prev = existingBySno[curSno] || {};
+
+          const daySlot = (autoSched.dayTimes && autoSched.dayTimes[dow]) || {
+            start: autoItem.startTime || '',
+            end: autoItem.endTime || '',
+          };
+          const timeRange =
+            daySlot.start && daySlot.end ? daySlot.start + '-' + daySlot.end : daySlot.start || daySlot.end || '';
+          const durationHours = calcTimeRangeDurationHours_(daySlot.start, daySlot.end);
+          const customDateIso = autoItem.isoDate && newIso === autoItem.isoDate ? '' : newIso;
+
+          recordsToSave.push({
+            SessionKey: cid + '::S' + curSno,
+            ClassID: cid,
+            SessionNo: curSno,
+            SessionDate: "'" + formatIsoToShortDate_(newIso),
+            SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+            UpdatedBy: auth.user.UserID,
+            UpdatedAt: nowStr,
+            TeacherID: String(prev.TeacherID || '').trim(),
+            TimeSlot: timeRange,
+            DurationHours: durationHours,
+            CustomDateIso: customDateIso,
+            CustomTimeSlot: '',
+            OverrideNote: i === 0 ? firstNote : followNote,
+            AllowUnlock: String(prev.AllowUnlock || '').trim(),
+            SessionStatus: '',
+          });
+          updatedDateBySno[curSno] = newIso;
+        }
+
+        const lastNewIso = shiftedDates[shiftedDates.length - 1];
+        summaryMessage =
+          'Đã báo nghỉ ' +
+          shiftCount +
+          ' buổi từ ' +
+          formatIsoToVnDate_(baseIso) +
+          ': Buổi ' +
+          sno +
+          ' dời sang ' +
+          formatIsoToVnDate_(shiftedDates[0]) +
+          ', buổi cuối (' +
+          totalSessions +
+          ') kết thúc ' +
+          formatIsoToVnDate_(lastNewIso) +
+          '.';
+      }
     } else if (action === 'toggle_unlock') {
       const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
       const effCur = resolved.sessions[sno] || {};
+      if (effCur.isCancelled) {
+        return {
+          ok: false,
+          error: 'Buổi ' + sno + ' đang ở trạng thái NGHỈ. Hãy đổi ngày hoặc khôi phục buổi này trước khi mở khóa điểm danh.',
+        };
+      }
       const prev = existingBySno[sno] || {};
       const noteInput = payload.overrideNote !== undefined ? String(payload.overrideNote || '').trim() : String(prev.OverrideNote || '').trim();
 
@@ -1830,6 +2004,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
         CustomTimeSlot: String(prev.CustomTimeSlot || '').trim(),
         OverrideNote: noteInput,
         AllowUnlock: allowUnlock ? 'TRUE' : '',
+        SessionStatus: '',
       });
       summaryMessage = allowUnlock
         ? 'Đã mở khóa điểm danh bổ sung cho Buổi ' + sno + ' (' + (effCur.date || '—') + ').'
@@ -1852,6 +2027,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
         CustomTimeSlot: '',
         OverrideNote: '',
         AllowUnlock: '',
+        SessionStatus: '',
       });
       if (autoItem.isoDate) updatedDateBySno[sno] = autoItem.isoDate;
       summaryMessage =
@@ -1880,6 +2056,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
           CustomTimeSlot: '',
           OverrideNote: '',
           AllowUnlock: '',
+          SessionStatus: '',
         });
         updatedDateBySno[s] = autoItem.isoDate;
       }
@@ -1896,6 +2073,12 @@ function apiUpdateClassSessionSchedule(token, payload) {
         },
         recordsToSave
       );
+    }
+
+    // Nếu thao tác có thêm buổi bù cuối khóa / thêm buổi bù mới -> cập nhật TotalSessions trên CLASSES
+    if (nextTotalSessions !== totalSessions) {
+      updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, cls._rowIndex, 'TotalSessions', nextTotalSessions);
+      cls.TotalSessions = nextTotalSessions;
     }
 
     // Đồng bộ lại cột Date trong ATTENDANCE cho các buổi vừa thay đổi ngày
@@ -1948,6 +2131,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
         action: action,
         message: summaryMessage,
         openingDate: freshResolved.displayRange,
+        totalSessions: nextTotalSessions,
         hasOverrides: freshResolved.hasOverrides,
       },
     };
