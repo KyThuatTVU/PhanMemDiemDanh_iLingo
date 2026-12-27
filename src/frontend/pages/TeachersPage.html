@@ -1,0 +1,122 @@
+<section id="page-teachers" class="page">
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Quản lý giáo viên</h1>
+        <p class="page-header__sub">
+          Chọn giáo viên để xem các lớp đang dạy và trạng thái điểm danh — tự động <strong>cảnh báo đỏ</strong> khi tới ngày dạy mà chưa điểm danh.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <span id="tm-today-badge" class="badge-hk badge-hk--brand">Hôm nay</span>
+        <button type="button" class="btn-hk-outline" onclick="App.loadTeacherMonitoring(true)">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Tải lại</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 4 thẻ KPI giám sát giáo viên -->
+    <div class="stat-grid">
+      <div class="stat-card" style="cursor: pointer;" onclick="App.setTeacherMonitorFilter('ALL')">
+        <div class="stat-card__icon stat-card__icon--brand">
+          <i class="bi bi-person-workspace"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Giáo viên đang dạy</div>
+          <div id="tm-kpi-total" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Đang làm việc</div>
+        </div>
+      </div>
+
+      <div class="stat-card" style="cursor: pointer;" onclick="App.setTeacherMonitorFilter('TODAY')">
+        <div class="stat-card__icon stat-card__icon--info">
+          <i class="bi bi-calendar2-event-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Có lịch dạy hôm nay</div>
+          <div id="tm-kpi-today" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Giáo viên có lớp hôm nay</div>
+        </div>
+      </div>
+
+      <div class="stat-card tm-kpi-card--alert" style="cursor: pointer;" onclick="App.setTeacherMonitorFilter('RED')">
+        <div class="stat-card__icon stat-card__icon--danger">
+          <i class="bi bi-exclamation-octagon-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Chưa điểm danh (Cảnh báo đỏ)</div>
+          <div id="tm-kpi-red" class="stat-card__value" style="color: var(--hk-danger);">—</div>
+          <div id="tm-kpi-red-hint" class="stat-card__hint">Tới buổi dạy chưa chấm</div>
+        </div>
+      </div>
+
+      <div class="stat-card" style="cursor: pointer;" onclick="App.setTeacherMonitorFilter('DONE')">
+        <div class="stat-card__icon stat-card__icon--success">
+          <i class="bi bi-check-circle-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Đã điểm danh đủ hôm nay</div>
+          <div id="tm-kpi-done" class="stat-card__value">—</div>
+          <div class="stat-card__hint">Hoàn thành đầy đủ</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Thanh tìm kiếm & lọc nhanh -->
+    <div class="toolbar-card no-print">
+      <div class="toolbar-group">
+        <div class="input-wrap" style="flex: 1; min-width: 210px;">
+          <i class="bi bi-search input-icon"></i>
+          <input
+            id="tm-search"
+            type="text"
+            class="form-control has-icon"
+            placeholder="Tìm theo tên giáo viên, tên lớp học, SĐT hoặc email..."
+            oninput="App.renderTeacherMonitoring()"
+          />
+        </div>
+        <select
+          id="tm-status-filter"
+          class="form-select"
+          style="width: auto; min-width: 215px;"
+          onchange="App.renderTeacherMonitoring()"
+        >
+          <option value="ALL">Tất cả giáo viên</option>
+          <option value="RED">🔴 Chưa điểm danh (Cảnh báo đỏ)</option>
+          <option value="TODAY">📅 Có lịch dạy hôm nay</option>
+          <option value="DONE">✅ Đã điểm danh đủ hôm nay</option>
+          <option value="UNASSIGNED">⚠️ Chưa phân lớp dạy</option>
+        </select>
+      </div>
+      <span id="tm-count-badge" class="badge-hk badge-hk--brand">0 giáo viên</span>
+    </div>
+
+    <!-- Giao diện 2 cột Master - Detail: Trái = Danh sách giáo viên, Phải = Chi tiết lớp & điểm danh -->
+    <div class="tm-layout">
+      <!-- Cột trái: Danh sách giáo viên -->
+      <div class="table-card tm-list-card">
+        <div class="tm-pane-head">
+          <h2 class="tm-pane-title">Danh sách giáo viên</h2>
+          <span class="tm-pane-sub">Bấm vào giáo viên để kiểm tra lớp &amp; điểm danh</span>
+        </div>
+        <div id="tm-teacher-list" class="tm-teacher-list">
+          <div class="empty-state">
+            <i class="bi bi-hourglass-split"></i>
+            Đang tải danh sách giáo viên...
+          </div>
+        </div>
+      </div>
+
+      <!-- Cột phải: Chi tiết giáo viên đang chọn -->
+      <div id="tm-detail-pane" class="tm-detail-pane">
+        <div class="hk-card">
+          <div class="empty-state">
+            <i class="bi bi-person-lines-fill"></i>
+            Chọn một giáo viên ở danh sách bên trái để xem chi tiết các lớp đang dạy và trạng thái điểm danh.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

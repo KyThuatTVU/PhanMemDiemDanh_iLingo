@@ -421,6 +421,372 @@ function computeTeachingStats_(viewerUser, monthFilter, teacherFilter, classFilt
 }
 
 /**
+ * Tổng hợp dữ liệu giám sát giáo viên dành cho Quản trị viên:
+ * - Danh sách giáo viên và các lớp đang giảng dạy
+ * - Kiểm tra trạng thái điểm danh từng lớp & từng buổi (đặc biệt cảnh báo ĐỎ khi tới ngày dạy / hôm nay hoặc đã qua ngày mà chưa điểm danh).
+ */
+function computeTeacherMonitoring_(preloadedTables) {
+  const tables = preloadedTables || {};
+  const allUsers = tables.users || readTable_(APP_CONFIG.SHEETS.USERS);
+  const allClasses = tables.classes || readTable_(APP_CONFIG.SHEETS.CLASSES);
+  const allStudents = tables.students || readTable_(APP_CONFIG.SHEETS.STUDENTS);
+  const allSessions = tables.sessions || readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS);
+  const allAttendance = tables.attendance || readTable_(APP_CONFIG.SHEETS.ATTENDANCE);
+
+  const now = new Date();
+  const todayIso = Utilities.formatDate(now, APP_CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const todayDisplay = Utilities.formatDate(now, APP_CONFIG.TIMEZONE, 'dd/MM/yyyy');
+  const todayDow = getIsoWeekday_(todayIso);
+  const todayDayLabel = formatWeekdayVn_(todayDow, false);
+
+  // Đếm sĩ số đang học theo lớp
+  const activeCountByClass = {};
+  allStudents.forEach(function (s) {
+    if (String(s.Status || 'ACTIVE').trim().toUpperCase() === 'ACTIVE') {
+      const cid = String(s.ClassID || '').trim();
+      if (cid) activeCountByClass[cid] = (activeCountByClass[cid] || 0) + 1;
+    }
+  });
+
+  // Gom session metadata theo ClassID
+  const sessionsByClass = {};
+  allSessions.forEach(function (r) {
+    const cid = String(r.ClassID || '').trim();
+    if (!cid) return;
+    if (!sessionsByClass[cid]) sessionsByClass[cid] = [];
+    sessionsByClass[cid].push(r);
+  });
+
+  // Gom dữ liệu điểm danh hợp lệ theo ClassID -> SessionNo -> StudentID -> Status
+  const marksByClassSession = {};
+  allAttendance.forEach(function (a) {
+    const cid = String(a.ClassID || '').trim();
+    const sid = String(a.StudentID || '').trim();
+    const sno = parseInt(a.SessionNo, 10);
+    const st = String(a.Status || '').trim();
+    if (!cid || !sid || isNaN(sno) || sno < 1 || !st) return;
+    if (!marksByClassSession[cid]) marksByClassSession[cid] = {};
+    if (!marksByClassSession[cid][sno]) marksByClassSession[cid][sno] = {};
+    marksByClassSession[cid][sno][sid] = st;
+  });
+
+  // Phân tích trạng thái điểm danh chi tiết cho từng lớp
+  const classDetailById = {};
+  const ownerClassIdsByTeacher = {};
+  allClasses.forEach(function (c) {
+    const cid = String(c.ClassID || '').trim();
+    if (!cid) return;
+    const tid = String(c.TeacherID || '').trim();
+    const isActive = String(c.Status || 'ACTIVE').trim().toUpperCase() === 'ACTIVE';
+    if (tid) {
+      if (!ownerClassIdsByTeacher[tid]) ownerClassIdsByTeacher[tid] = [];
+      ownerClassIdsByTeacher[tid].push(cid);
+    }
+
+    const totalSessions = parseInt(c.TotalSessions, 10) || 16;
+    const resolved = resolveClassSessions_(c, sessionsByClass[cid] || []);
+    const studentCount = activeCountByClass[cid] || 0;
+    const classMarks = marksByClassSession[cid] || {};
+
+    const sessionList = [];
+    let todaySession = null;
+    const missingPastSessions = [];
+    let nextSession = null;
+    let markedSessionsCount = 0;
+    let activeScheduledCount = 0;
+
+    for (let s = 1; s <= totalSessions; s++) {
+      const so = resolved.sessions[s] || {};
+      const stMap = classMarks[s] || {};
+      const studentIds = Object.keys(stMap);
+      let markedCount = 0;
+      let presentCount = 0;
+      let absentCount = 0;
+      studentIds.forEach(function (sid) {
+        const st = stMap[sid];
+        if (!st) return;
+        markedCount++;
+        if (st === APP_CONFIG.ATTENDANCE_STATUS.PRESENT || st === APP_CONFIG.ATTENDANCE_STATUS.LATE) {
+          presentCount++;
+        } else if (st === APP_CONFIG.ATTENDANCE_STATUS.EXCUSED || st === APP_CONFIG.ATTENDANCE_STATUS.ABSENT) {
+          absentCount++;
+        }
+      });
+
+      const isMarked = markedCount > 0;
+      const isCancelled = !!so.isCancelled;
+      const isoDate = so.isoDate || '';
+      if (!isCancelled) activeScheduledCount++;
+      if (isMarked) markedSessionsCount++;
+
+      let state = 'upcoming';
+      if (isCancelled) {
+        state = 'cancelled';
+      } else if (isoDate && isoDate === todayIso) {
+        state = isMarked ? 'today_done' : 'today_missing';
+      } else if (isoDate && isoDate < todayIso) {
+        state = isMarked ? 'past_done' : 'past_missing';
+      }
+
+      const item = {
+        sessionNo: s,
+        date: so.date || '',
+        isoDate: isoDate,
+        dayLabel: so.dayLabel || '',
+        timeRange: so.timeRange || '',
+        isCancelled: isCancelled,
+        isRescheduled: !!so.isRescheduled,
+        allowUnlock: !!so.allowUnlock,
+        overrideNote: so.overrideNote || '',
+        isMarked: isMarked,
+        markedCount: markedCount,
+        presentCount: presentCount,
+        absentCount: absentCount,
+        state: state,
+      };
+      sessionList.push(item);
+
+      if (!isCancelled && isoDate) {
+        if (isoDate === todayIso && !todaySession) {
+          todaySession = item;
+        } else if (isoDate < todayIso && !isMarked) {
+          missingPastSessions.push(item);
+        } else if (isoDate > todayIso && !nextSession) {
+          nextSession = item;
+        }
+      }
+    }
+
+    const missingToday = !!(isActive && todaySession && !todaySession.isMarked);
+    const doneToday = !!(isActive && todaySession && todaySession.isMarked);
+    const missingPastCount = isActive ? missingPastSessions.length : 0;
+    const isAlertRed = isActive && (missingToday || missingPastCount > 0);
+
+    let statusCode = 'NO_CLASS_TODAY';
+    let statusLabel = 'Hôm nay không có lịch';
+    if (!isActive) {
+      statusCode = 'CLOSED';
+      statusLabel = 'Lớp đã đóng sổ';
+    } else if (!resolved.configured) {
+      statusCode = 'UNCONFIGURED';
+      statusLabel = 'Chưa cấu hình lịch học';
+    } else if (missingToday) {
+      statusCode = 'TODAY_MISSING';
+      statusLabel = 'Hôm nay chưa điểm danh';
+    } else if (missingPastCount > 0) {
+      statusCode = 'PAST_MISSING';
+      statusLabel = 'Thiếu điểm danh ' + missingPastCount + ' buổi';
+    } else if (doneToday) {
+      statusCode = 'TODAY_DONE';
+      statusLabel = 'Đã điểm danh hôm nay';
+    } else if (!nextSession) {
+      statusCode = 'COMPLETED';
+      statusLabel = 'Đã hoàn thành lịch học';
+    }
+
+    classDetailById[cid] = {
+      ClassID: cid,
+      ClassName: String(c.ClassName || cid).trim(),
+      Course: String(c.Course || '').trim(),
+      Room: String(c.Room || '').trim(),
+      Schedule: String(c.Schedule || '').trim(),
+      OpeningDate: resolved.configured && resolved.displayRange ? resolved.displayRange : String(c.OpeningDate || '').trim(),
+      Status: isActive ? 'ACTIVE' : 'CLOSED',
+      TeacherID: tid,
+      StudentCount: studentCount,
+      TotalSessions: totalSessions,
+      ActiveScheduledCount: activeScheduledCount,
+      MarkedSessionsCount: markedSessionsCount,
+      ScheduleConfigured: resolved.configured,
+      HasTodaySession: !!(isActive && todaySession),
+      TodaySession: todaySession,
+      MissingToday: missingToday,
+      DoneToday: doneToday,
+      MissingPastCount: missingPastCount,
+      MissingPastSessions: missingPastSessions,
+      NextSession: nextSession,
+      IsAlertRed: isAlertRed,
+      StatusCode: statusCode,
+      StatusLabel: statusLabel,
+      Sessions: sessionList,
+    };
+  });
+
+  // Tổng hợp theo từng giáo viên (bao gồm mọi user vai trò TEACHER hoặc ADMIN đang trực tiếp phụ trách lớp)
+  const teachers = [];
+  let totalActiveTeachers = 0;
+  let teachersWithClassToday = 0;
+  let teachersAlertRed = 0;
+  let teachersTodayDoneAll = 0;
+  let totalMissingTodayClasses = 0;
+  let totalMissingPastSessions = 0;
+
+  allUsers.forEach(function (u) {
+    const uid = String(u.UserID || '').trim();
+    if (!uid) return;
+    const role = String(u.Role || APP_CONFIG.ROLES.TEACHER).trim().toUpperCase();
+    const status = normalizeUserStatus_(u.Status);
+    const uname = String(u.Username || '').trim();
+
+    const explicitIds = role === APP_CONFIG.ROLES.ADMIN ? [] : parseAllowedClassIds_(u.AllowedClasses);
+    const ownedIds = ownerClassIdsByTeacher[uid] || [];
+    const mergedSet = {};
+    explicitIds.concat(ownedIds).forEach(function (cid) {
+      if (classDetailById[cid]) mergedSet[cid] = true;
+    });
+    const classIds = Object.keys(mergedSet);
+    const activeClasses = classIds
+      .map(function (cid) {
+        return classDetailById[cid];
+      })
+      .filter(function (c) {
+        return c.Status === 'ACTIVE';
+      })
+      .sort(function (a, b) {
+        const rank = function (x) {
+          if (x.StatusCode === 'TODAY_MISSING') return 0;
+          if (x.StatusCode === 'PAST_MISSING') return 1;
+          if (x.StatusCode === 'TODAY_DONE') return 2;
+          return 3;
+        };
+        const ra = rank(a);
+        const rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        return String(a.ClassName).localeCompare(String(b.ClassName));
+      });
+    const closedClassesCount = classIds.length - activeClasses.length;
+
+    // Bỏ qua Admin không đứng lớp nào (chỉ hiển thị GV và các tài khoản có phân công lớp)
+    if (role === APP_CONFIG.ROLES.ADMIN && activeClasses.length === 0) return;
+
+    let todayClassesCount = 0;
+    let todayMissingCount = 0;
+    let todayDoneCount = 0;
+    let pastMissingCount = 0;
+    let totalMarkedSessions = 0;
+
+    activeClasses.forEach(function (cls) {
+      if (cls.HasTodaySession) todayClassesCount++;
+      if (cls.MissingToday) todayMissingCount++;
+      if (cls.DoneToday) todayDoneCount++;
+      pastMissingCount += cls.MissingPastCount || 0;
+      totalMarkedSessions += cls.MarkedSessionsCount || 0;
+    });
+
+    const isActiveUser = status === 'ACTIVE';
+    const isAlertRed = isActiveUser && (todayMissingCount > 0 || pastMissingCount > 0);
+    let statusCode = 'OK';
+    let statusLabel = 'Đủ điểm danh';
+    let sortPriority = 4;
+
+    if (!isActiveUser) {
+      statusCode = 'INACTIVE';
+      statusLabel = status === 'ON_LEAVE' ? 'Tạm nghỉ' : 'Đã khóa';
+      sortPriority = 6;
+    } else if (todayMissingCount > 0) {
+      statusCode = 'TODAY_MISSING';
+      statusLabel = 'Hôm nay chưa điểm danh (' + todayMissingCount + ' lớp)';
+      sortPriority = 0;
+    } else if (pastMissingCount > 0) {
+      statusCode = 'PAST_MISSING';
+      statusLabel = 'Thiếu điểm danh ' + pastMissingCount + ' buổi';
+      sortPriority = 1;
+    } else if (todayClassesCount > 0 && todayDoneCount === todayClassesCount) {
+      statusCode = 'TODAY_DONE';
+      statusLabel = 'Đã điểm danh đủ hôm nay';
+      sortPriority = 2;
+    } else if (activeClasses.length === 0) {
+      statusCode = 'UNASSIGNED';
+      statusLabel = 'Chưa phân lớp dạy';
+      sortPriority = 5;
+    } else {
+      statusCode = 'OK';
+      statusLabel = 'Hôm nay không có lịch';
+      sortPriority = 3;
+    }
+
+    if (isActiveUser) {
+      totalActiveTeachers++;
+      if (todayClassesCount > 0) teachersWithClassToday++;
+      if (isAlertRed) teachersAlertRed++;
+      if (todayClassesCount > 0 && todayMissingCount === 0 && pastMissingCount === 0) {
+        teachersTodayDoneAll++;
+      }
+      totalMissingTodayClasses += todayMissingCount;
+      totalMissingPastSessions += pastMissingCount;
+    }
+
+    let email = String(u.Email || '').trim();
+    if (!email && uname.indexOf('@') !== -1) email = uname;
+    let phone = String(u.Phone || '').trim();
+    if (/^[1-9]\d{8}$/.test(phone)) phone = '0' + phone;
+
+    teachers.push({
+      UserID: uid,
+      Username: uname,
+      FullName: String(u.FullName || uname || uid).trim(),
+      Role: role,
+      Status: status,
+      Position: String(u.Position || (role === APP_CONFIG.ROLES.ADMIN ? 'Quản lý' : 'Giáo viên')).trim(),
+      Email: email,
+      Phone: phone,
+      ActiveClassCount: activeClasses.length,
+      ClosedClassCount: closedClassesCount,
+      TodayClassesCount: todayClassesCount,
+      TodayMissingCount: todayMissingCount,
+      TodayDoneCount: todayDoneCount,
+      PastMissingCount: pastMissingCount,
+      TotalMarkedSessions: totalMarkedSessions,
+      IsAlertRed: isAlertRed,
+      StatusCode: statusCode,
+      StatusLabel: statusLabel,
+      _sortPriority: sortPriority,
+      Classes: activeClasses,
+    });
+  });
+
+  teachers.sort(function (a, b) {
+    if (a._sortPriority !== b._sortPriority) return a._sortPriority - b._sortPriority;
+    if (b.TodayMissingCount !== a.TodayMissingCount) return b.TodayMissingCount - a.TodayMissingCount;
+    if (b.PastMissingCount !== a.PastMissingCount) return b.PastMissingCount - a.PastMissingCount;
+    return String(a.FullName).localeCompare(String(b.FullName));
+  });
+
+  teachers.forEach(function (t) {
+    delete t._sortPriority;
+  });
+
+  return {
+    todayIso: todayIso,
+    todayDisplay: todayDisplay,
+    todayDayLabel: todayDayLabel,
+    summary: {
+      totalTeachers: teachers.length,
+      activeTeachers: totalActiveTeachers,
+      teachersWithClassToday: teachersWithClassToday,
+      teachersAlertRed: teachersAlertRed,
+      teachersTodayDoneAll: teachersTodayDoneAll,
+      totalMissingTodayClasses: totalMissingTodayClasses,
+      totalMissingPastSessions: totalMissingPastSessions,
+    },
+    teachers: teachers,
+  };
+}
+
+/**
+ * API lấy dữ liệu giám sát giáo viên & trạng thái điểm danh từng lớp (chỉ Quản trị viên).
+ */
+function apiGetTeacherMonitoring(token) {
+  const auth = requireAuth_(token, [APP_CONFIG.ROLES.ADMIN]);
+  if (!auth.ok) return auth;
+
+  return {
+    ok: true,
+    data: computeTeacherMonitoring_(),
+  };
+}
+
+/**
  * API lấy thống kê buổi dạy giáo viên (Admin xem toàn trung tâm; Giáo viên chỉ xem đúng của mình).
  */
 function apiGetTeachingStats(token, monthFilter, teacherFilter, classFilter) {
@@ -890,6 +1256,8 @@ function buildWorkspaceData_(user) {
   const todayShort = Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'dd/MM');
   const todayDisplay = Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'dd/MM/yyyy');
 
+  const teacherMonitoring = isAdmin ? computeTeacherMonitoring_(preloaded) : null;
+
   return {
     serverTodayIso: today,
     serverTodayShort: todayShort,
@@ -916,6 +1284,7 @@ function buildWorkspaceData_(user) {
     users: usersList,
     resetRequests: resetRequests,
     teachingStats: teachingStats,
+    teacherMonitoring: teacherMonitoring,
   };
 }
 

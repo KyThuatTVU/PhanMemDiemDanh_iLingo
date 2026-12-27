@@ -24,8 +24,10 @@
       gridCache: {},
       teachingStats: null,
       teachingStatsKey: '',
+      teacherMonitoring: null,
+      selectedMonitorTeacherId: '',
       formDayTimes: { cf: {}, pc: {}, cm: {} },
-      loadedAt: { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0 },
+      loadedAt: { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0, teachers: 0 },
       serverTodayIso: '',
       serverTodayShort: '',
       serverTodayDisplay: '',
@@ -238,6 +240,16 @@
         if (Array.isArray(ws.resetRequests)) {
           this.renderResetRequests(ws.resetRequests);
         }
+        if (ws.teacherMonitoring && typeof ws.teacherMonitoring === 'object') {
+          this.state.teacherMonitoring = ws.teacherMonitoring;
+          this.state.loadedAt.teachers = now;
+          this.updateTeacherAlertBadge(
+            (ws.teacherMonitoring.summary && ws.teacherMonitoring.summary.teachersAlertRed) || 0
+          );
+          if (this.state.currentPage === 'teachers') {
+            this.renderTeacherMonitoring();
+          }
+        }
       }
 
       if (
@@ -408,7 +420,7 @@
 
       // Chặn tuyệt đối quyền truy cập trang chỉ dành cho Quản trị viên
       const isAdmin = String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
-      if (!isAdmin && (pageName === 'students' || pageName === 'users')) {
+      if (!isAdmin && (pageName === 'students' || pageName === 'users' || pageName === 'teachers')) {
         this.toast('Bạn chỉ được phép xem và quản lý đúng lớp mình phụ trách.', 'warning');
         pageName = 'attendance';
       }
@@ -443,6 +455,7 @@
       if (pageName === 'overview') this.loadOverview(false);
       else if (pageName === 'attendance') this.initAttendancePage();
       else if (pageName === 'classes') this.loadClasses(false);
+      else if (pageName === 'teachers') this.initTeachersPage();
       else if (pageName === 'teaching-stats') this.initTeachingStatsPage();
       else if (pageName === 'students') this.loadStudents(false);
       else if (pageName === 'users') this.loadUsers(false);
@@ -525,8 +538,10 @@
       this.state.gridCache = {};
       this.state.teachingStats = null;
       this.state.teachingStatsKey = '';
+      this.state.teacherMonitoring = null;
+      this.state.selectedMonitorTeacherId = '';
       this.state.formDayTimes = { cf: {}, pc: {}, cm: {} };
-      this.state.loadedAt = { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0 };
+      this.state.loadedAt = { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0, teachers: 0 };
       this.state.dirtyCells = {};
       this.state.dirtySessions = {};
       this.state.dirtyNotes = {};
@@ -862,33 +877,145 @@
       }
     },
 
+    toggleAttendanceClassesExpand() {
+      this.state.attClassesExpanded = !this.state.attClassesExpanded;
+      this.renderClassPills();
+    },
+
     renderClassPills() {
       const box = document.getElementById('att-class-pills');
+      const headBar = document.getElementById('att-class-picker-bar');
+      const selectEl = document.getElementById('att-class-select');
+      const searchEl = document.getElementById('att-class-search');
+      const expandBtn = document.getElementById('att-class-expand-btn');
       if (!box) return;
+
       if (this.state.classes.length === 0) {
         const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
+        if (headBar) headBar.classList.add('hidden');
         box.innerHTML = `<span class="text-muted">${isAdmin ? 'Chưa có lớp học nào.' : 'Bạn chưa được phân công lớp học nào.'}</span>`;
         return;
       }
+
       const ordered = this.state.classes.slice().sort((a, b) => {
         const aAct = String(a.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
         const bAct = String(b.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
-        return aAct - bAct;
+        if (aAct !== bAct) return aAct - bAct;
+        return String(a.ClassName || '').localeCompare(String(b.ClassName || ''));
       });
-      box.innerHTML = ordered
+
+      const showHeadBar = ordered.length > 5;
+      if (headBar) headBar.classList.toggle('hidden', !showHeadBar);
+
+      // Kiểm tra lớp nào có buổi học hôm nay (từ gridCache đã nạp sẵn)
+      const todayIso = this.getServerToday().iso;
+      const hasTodayMap = {};
+      ordered.forEach((c) => {
+        const cached = this.state.gridCache && this.state.gridCache[c.ClassID];
+        const gData = cached && cached.data;
+        if (gData && gData.sessions) {
+          const total = gData.totalSessions || 16;
+          for (let s = 1; s <= total; s++) {
+            const so = gData.sessions[s];
+            if (so && !so.isCancelled && so.isoDate === todayIso) {
+              hasTodayMap[c.ClassID] = true;
+              break;
+            }
+          }
+        }
+      });
+
+      // Đồng bộ dropdown chọn nhanh tất cả lớp (nhóm Đang mở / Đã đóng)
+      if (selectEl) {
+        const activeList = ordered.filter((c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE');
+        const closedList = ordered.filter((c) => String(c.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE');
+        const optHtml = (c) => {
+          const todayMark = hasTodayMap[c.ClassID] ? '● ' : '';
+          const teacherPart = c.TeacherName ? ` — ${c.TeacherName}` : '';
+          return `<option value="${this.escapeHtml(c.ClassID)}">${todayMark}${this.escapeHtml(c.ClassName)} (${c.StudentCount} HV)${this.escapeHtml(teacherPart)}</option>`;
+        };
+        let html = '';
+        if (activeList.length > 0 && closedList.length > 0) {
+          html += `<optgroup label="Lớp đang mở (${activeList.length})">${activeList.map(optHtml).join('')}</optgroup>`;
+          html += `<optgroup label="Lớp đã đóng (${closedList.length})">${closedList.map(optHtml).join('')}</optgroup>`;
+        } else {
+          html = ordered.map(optHtml).join('');
+        }
+        selectEl.innerHTML = html;
+        if (this.state.selectedClassId) selectEl.value = this.state.selectedClassId;
+      }
+
+      // Lọc theo ô tìm nhanh
+      const q = ((searchEl && searchEl.value) || '').trim().toLowerCase();
+      const filtered = q
+        ? ordered.filter(
+            (c) =>
+              String(c.ClassName || '').toLowerCase().includes(q) ||
+              String(c.TeacherName || '').toLowerCase().includes(q) ||
+              String(c.Room || '').toLowerCase().includes(q)
+          )
+        : ordered;
+
+      const COLLAPSE_LIMIT = 10;
+      const expanded = !!this.state.attClassesExpanded || !!q;
+      const needCollapse = !q && filtered.length > COLLAPSE_LIMIT;
+
+      if (expandBtn) {
+        expandBtn.classList.toggle('hidden', !needCollapse);
+        expandBtn.innerHTML = expanded
+          ? '<i class="bi bi-chevron-up"></i><span>Thu gọn</span>'
+          : `<i class="bi bi-grid"></i><span>Xem tất cả (${filtered.length} lớp)</span>`;
+      }
+
+      if (filtered.length === 0) {
+        box.innerHTML =
+          '<span class="text-muted" style="font-size: 13px;">Không tìm thấy lớp học phù hợp từ khóa.</span>';
+        return;
+      }
+
+      let visibleList = filtered;
+      if (needCollapse && !expanded) {
+        visibleList = filtered.slice(0, COLLAPSE_LIMIT);
+        // Luôn giữ lớp đang chọn hiển thị rõ ngay trong danh sách thu gọn
+        const selCls = filtered.find((c) => c.ClassID === this.state.selectedClassId);
+        if (selCls && !visibleList.some((c) => c.ClassID === selCls.ClassID)) {
+          visibleList = [selCls].concat(visibleList.slice(0, COLLAPSE_LIMIT - 1));
+        }
+      }
+
+      const hiddenCount = filtered.length - visibleList.length;
+
+      const pillsHtml = visibleList
         .map((c) => {
           const isClosed = String(c.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE';
+          const isToday = !!hasTodayMap[c.ClassID];
           return `
           <button
             type="button"
             class="class-pill ${c.ClassID === this.state.selectedClassId ? 'is-active' : ''}"
-            style="${isClosed ? 'opacity: 0.72;' : ''}"
+            style="${isClosed ? 'opacity: 0.68;' : ''}"
+            title="${this.escapeHtml(c.ClassName)}${c.TeacherName ? ' • GV: ' + this.escapeHtml(c.TeacherName) : ''}${isToday ? ' • Có lịch học hôm nay' : ''}"
             onclick="App.selectAttendanceClass('${this.escapeHtml(c.ClassID)}')"
           >
-            ${this.escapeHtml(c.ClassName)} (${c.StudentCount})${isClosed ? ' • Đã đóng' : ''}
+            ${isToday ? '<span class="class-pill__dot" title="Có lịch học hôm nay"></span>' : ''}
+            <span>${this.escapeHtml(c.ClassName)}${isClosed ? ' • Đóng' : ''}</span>
+            <span class="class-pill__cnt">${c.StudentCount}</span>
           </button>`;
         })
         .join('');
+
+      const moreBtnHtml =
+        hiddenCount > 0
+          ? `<button type="button" class="class-pill class-pill--more" onclick="App.toggleAttendanceClassesExpand()">
+               <i class="bi bi-plus-circle"></i> Xem thêm ${hiddenCount} lớp
+             </button>`
+          : needCollapse && expanded
+            ? `<button type="button" class="class-pill class-pill--more" onclick="App.toggleAttendanceClassesExpand()">
+                 <i class="bi bi-chevron-up"></i> Thu gọn
+               </button>`
+            : '';
+
+      box.innerHTML = pillsHtml + moreBtnHtml;
     },
 
     selectAttendanceClass(classId) {
@@ -2133,6 +2260,7 @@
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.users = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           this.state.dirtyCells = {};
           this.state.dirtySessions = {};
@@ -3021,6 +3149,7 @@
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.users = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           try {
             const snap = this.loadWorkspaceSnapshot(this.state.token);
@@ -3136,6 +3265,7 @@
           this.state.loadedAt.classes = 0;
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           this.toast('Đã cập nhật thông tin khóa học!', 'success');
           await this.loadClasses(false, true);
@@ -3630,6 +3760,7 @@
           this.state.loadedAt.classes = 0;
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           this.toast((res.data && res.data.message) || 'Đã cập nhật lịch buổi học!', 'success');
           await this.loadClasses(false, true);
@@ -3680,6 +3811,7 @@
           this.state.loadedAt.classes = 0;
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           this.toast((res.data && res.data.message) || 'Đã khôi phục lịch gốc!', 'success');
           await this.loadClasses(false, true);
@@ -4496,6 +4628,7 @@
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.users = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           this.toast(classId ? 'Đã cập nhật lớp học!' : 'Đã tạo lớp học mới!', 'success');
           await this.loadClasses(false, true);
@@ -5533,6 +5666,7 @@
           }
           this.state.loadedAt.classes = 0;
           this.state.loadedAt.teachingStats = 0;
+          this.state.loadedAt.teachers = 0;
           this.state.teachingStatsKey = '';
           await Promise.all([this.loadUsers(false, true), this.loadClasses(false, true)]);
         } else {
@@ -6189,6 +6323,435 @@
       } catch (err) {
         this.toast('Không thể xuất file Excel: ' + (err.message || err), 'danger');
       }
+    },
+
+    /* ===== TRANG QUẢN LÝ GIÁO VIÊN & GIÁM SÁT ĐIỂM DANH (ADMIN) ===== */
+    updateTeacherAlertBadge(count) {
+      const n = parseInt(count, 10) || 0;
+      const sideEl = document.getElementById('sidebar-teacher-alert-badge');
+      const mobEl = document.getElementById('mobile-teacher-alert-badge');
+      if (sideEl) {
+        sideEl.textContent = n;
+        sideEl.classList.toggle('hidden', n <= 0);
+      }
+      if (mobEl) {
+        mobEl.textContent = n;
+        mobEl.classList.toggle('hidden', n <= 0);
+      }
+    },
+
+    initTeachersPage() {
+      if (!this.state.user || this.state.user.Role !== 'ADMIN') return;
+      if (
+        this.state.teacherMonitoring &&
+        this.state.loadedAt.teachers &&
+        Date.now() - this.state.loadedAt.teachers < this.CLIENT_CACHE_MS
+      ) {
+        this.renderTeacherMonitoring();
+        return;
+      }
+      this.loadTeacherMonitoring(false);
+    },
+
+    async loadTeacherMonitoring(force) {
+      if (!this.state.user || this.state.user.Role !== 'ADMIN') return;
+      if (
+        !force &&
+        this.state.teacherMonitoring &&
+        this.state.loadedAt.teachers &&
+        Date.now() - this.state.loadedAt.teachers < this.CLIENT_CACHE_MS
+      ) {
+        this.renderTeacherMonitoring();
+        return;
+      }
+
+      const listEl = document.getElementById('tm-teacher-list');
+      if (listEl && !this.state.teacherMonitoring) {
+        listEl.innerHTML =
+          '<div class="empty-state"><i class="bi bi-hourglass-split"></i>Đang tải dữ liệu giám sát giáo viên...</div>';
+      }
+
+      try {
+        const res = await Api.call('apiGetTeacherMonitoring', this.state.token);
+        if (!res || !res.ok) {
+          if (res && res.code === 'UNAUTHORIZED') this.handleLogout();
+          else this.toast((res && res.error) || 'Không tải được dữ liệu giáo viên.', 'danger');
+          return;
+        }
+        this.state.teacherMonitoring = res.data;
+        this.state.loadedAt.teachers = Date.now();
+        this.updateTeacherAlertBadge(
+          (res.data && res.data.summary && res.data.summary.teachersAlertRed) || 0
+        );
+        this.renderTeacherMonitoring();
+        if (force) this.toast('Đã làm mới trạng thái điểm danh giáo viên.', 'info');
+      } catch (err) {
+        this.toast('Lỗi tải quản lý giáo viên: ' + err.message, 'danger');
+      }
+    },
+
+    setTeacherMonitorFilter(filterCode) {
+      const sel = document.getElementById('tm-status-filter');
+      if (sel) sel.value = filterCode || 'ALL';
+      this.renderTeacherMonitoring();
+    },
+
+    selectMonitorTeacher(teacherId) {
+      this.state.selectedMonitorTeacherId = String(teacherId || '');
+      this.renderTeacherMonitoring();
+      if (window.innerWidth <= 991.98) {
+        const detailEl = document.getElementById('tm-detail-pane');
+        if (detailEl) detailEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+
+    renderTeacherMonitoring() {
+      const data = this.state.teacherMonitoring;
+      const listEl = document.getElementById('tm-teacher-list');
+      const detailEl = document.getElementById('tm-detail-pane');
+      if (!data || !listEl || !detailEl) return;
+
+      const sum = data.summary || {};
+      const todayBadge = document.getElementById('tm-today-badge');
+      if (todayBadge) {
+        todayBadge.textContent = `${data.todayDayLabel || 'Hôm nay'}, ${data.todayDisplay || ''}`;
+      }
+      const kTotal = document.getElementById('tm-kpi-total');
+      const kToday = document.getElementById('tm-kpi-today');
+      const kRed = document.getElementById('tm-kpi-red');
+      const kRedHint = document.getElementById('tm-kpi-red-hint');
+      const kDone = document.getElementById('tm-kpi-done');
+
+      if (kTotal) kTotal.textContent = sum.activeTeachers != null ? sum.activeTeachers : 0;
+      if (kToday) kToday.textContent = sum.teachersWithClassToday != null ? sum.teachersWithClassToday : 0;
+      if (kRed) kRed.textContent = sum.teachersAlertRed != null ? sum.teachersAlertRed : 0;
+      if (kRedHint) {
+        const mt = sum.totalMissingTodayClasses || 0;
+        const mp = sum.totalMissingPastSessions || 0;
+        kRedHint.textContent =
+          mt > 0 || mp > 0
+            ? `${mt > 0 ? mt + ' lớp hôm nay' : ''}${mt > 0 && mp > 0 ? ' • ' : ''}${mp > 0 ? mp + ' buổi trước' : ''}`
+            : 'Không có buổi thiếu điểm danh';
+      }
+      if (kDone) kDone.textContent = sum.teachersTodayDoneAll != null ? sum.teachersTodayDoneAll : 0;
+
+      const q = ((document.getElementById('tm-search') || {}).value || '').trim().toLowerCase();
+      const filter = ((document.getElementById('tm-status-filter') || {}).value || 'ALL').toUpperCase();
+      const allTeachers = Array.isArray(data.teachers) ? data.teachers : [];
+
+      const filtered = allTeachers.filter((t) => {
+        if (filter === 'RED' && !t.IsAlertRed) return false;
+        if (filter === 'TODAY' && !(t.TodayClassesCount > 0)) return false;
+        if (filter === 'DONE' && t.StatusCode !== 'TODAY_DONE') return false;
+        if (filter === 'UNASSIGNED' && t.StatusCode !== 'UNASSIGNED') return false;
+        if (q) {
+          const classNames = (t.Classes || []).map((c) => c.ClassName).join(' ').toLowerCase();
+          const hit =
+            String(t.FullName || '').toLowerCase().includes(q) ||
+            String(t.Username || '').toLowerCase().includes(q) ||
+            String(t.Phone || '').toLowerCase().includes(q) ||
+            String(t.Email || '').toLowerCase().includes(q) ||
+            classNames.includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      });
+
+      const cntBadge = document.getElementById('tm-count-badge');
+      if (cntBadge) cntBadge.textContent = `${filtered.length} giáo viên`;
+
+      if (filtered.length === 0) {
+        listEl.innerHTML =
+          '<div class="empty-state"><i class="bi bi-person-x"></i>Không tìm thấy giáo viên phù hợp bộ lọc.</div>';
+        detailEl.innerHTML =
+          '<div class="hk-card"><div class="empty-state"><i class="bi bi-person-lines-fill"></i>Không có giáo viên nào để hiển thị.</div></div>';
+        return;
+      }
+
+      // Giữ giáo viên đang chọn nếu còn nằm trong danh sách lọc, ngược lại tự chọn người đầu tiên
+      let selected = filtered.find((t) => String(t.UserID) === String(this.state.selectedMonitorTeacherId));
+      if (!selected) {
+        selected = filtered[0];
+        this.state.selectedMonitorTeacherId = String(selected.UserID);
+      }
+
+      listEl.innerHTML = filtered
+        .map((t) => {
+          const isSel = String(t.UserID) === String(selected.UserID);
+          const itemCls = t.IsAlertRed
+            ? 'tm-teacher-item--red'
+            : t.StatusCode === 'TODAY_DONE'
+              ? 'tm-teacher-item--done'
+              : '';
+          const badgeCls = t.IsAlertRed
+            ? 'badge-hk--danger'
+            : t.StatusCode === 'TODAY_DONE'
+              ? 'badge-hk--success'
+              : t.StatusCode === 'UNASSIGNED'
+                ? 'badge-hk--warning'
+                : t.StatusCode === 'INACTIVE'
+                  ? 'badge-hk--muted'
+                  : 'badge-hk--info';
+          const badgeIcon = t.IsAlertRed
+            ? '<i class="bi bi-exclamation-circle-fill"></i>'
+            : t.StatusCode === 'TODAY_DONE'
+              ? '<i class="bi bi-check-circle-fill"></i>'
+              : '';
+          return `
+            <button
+              type="button"
+              class="tm-teacher-item ${itemCls} ${isSel ? 'is-selected' : ''}"
+              onclick="App.selectMonitorTeacher('${this.escapeHtml(t.UserID)}')"
+            >
+              <div class="tm-teacher-item__top">
+                <span class="hk-avatar" style="${t.IsAlertRed ? 'background: #fee2e2; color: #b91c1c;' : ''}">${this.getInitials(t.FullName)}</span>
+                <div style="min-width: 0; flex: 1;">
+                  <div class="tm-teacher-item__name">${this.escapeHtml(t.FullName)}</div>
+                  <div class="tm-teacher-item__meta">${this.escapeHtml(t.Position)} • ${t.ActiveClassCount} lớp đang dạy</div>
+                </div>
+              </div>
+              <div class="tm-teacher-item__foot">
+                <span class="badge-hk ${badgeCls}" style="font-size: 11px; padding: 2px 8px;">
+                  ${badgeIcon} ${this.escapeHtml(t.StatusLabel)}
+                </span>
+                ${
+                  t.TodayClassesCount > 0
+                    ? `<span style="font-size: 11px; font-weight: 700; color: ${t.TodayMissingCount > 0 ? '#b91c1c' : '#15803d'};">Hôm nay: ${t.TodayDoneCount}/${t.TodayClassesCount} lớp</span>`
+                    : ''
+                }
+              </div>
+            </button>`;
+        })
+        .join('');
+
+      this.renderTeacherMonitorDetail(selected, data);
+    },
+
+    renderTeacherMonitorDetail(teacher, data) {
+      const detailEl = document.getElementById('tm-detail-pane');
+      if (!detailEl || !teacher) return;
+
+      const classes = Array.isArray(teacher.Classes) ? teacher.Classes : [];
+      const redClasses = classes.filter((c) => c.IsAlertRed);
+
+      // Hộp cảnh báo ĐỎ tổng hợp nếu có bất kỳ lớp nào tới ngày dạy mà chưa điểm danh
+      let redAlertHtml = '';
+      if (teacher.IsAlertRed && redClasses.length > 0) {
+        const lines = redClasses
+          .map((c) => {
+            const parts = [];
+            if (c.MissingToday && c.TodaySession) {
+              const tPart = c.TodaySession.timeRange ? ` (${c.TodaySession.timeRange})` : '';
+              parts.push(`<strong>Hôm nay — Buổi ${c.TodaySession.sessionNo} (${c.TodaySession.date}${tPart}) chưa điểm danh</strong>`);
+            }
+            if (c.MissingPastCount > 0) {
+              const pastTxt = (c.MissingPastSessions || [])
+                .slice(0, 5)
+                .map((s) => `Buổi ${s.sessionNo} (${s.date})`)
+                .join(', ');
+              const extra = c.MissingPastCount > 5 ? ` và ${c.MissingPastCount - 5} buổi khác` : '';
+              parts.push(`Thiếu ${c.MissingPastCount} buổi đã qua: ${pastTxt}${extra}`);
+            }
+            return `<li><strong>${this.escapeHtml(c.ClassName)}</strong>: ${parts.join(' • ')}</li>`;
+          })
+          .join('');
+
+        redAlertHtml = `
+          <div class="tm-alert-box" role="alert">
+            <div class="tm-alert-box__title">
+              <i class="bi bi-exclamation-octagon-fill"></i>
+              <span>CẢNH BÁO CHƯA ĐIỂM DANH (${redClasses.length} lớp)</span>
+            </div>
+            <ul style="margin: 4px 0 0 18px; padding: 0;">${lines}</ul>
+          </div>`;
+      }
+
+      // Danh sách từng lớp giáo viên đang dạy
+      let classesHtml = '';
+      if (classes.length === 0) {
+        classesHtml = `
+          <div class="hk-card">
+            <div class="empty-state">
+              <i class="bi bi-easel2"></i>
+              Giáo viên <strong>${this.escapeHtml(teacher.FullName)}</strong> hiện chưa được phân công lớp học đang mở nào.
+              <div style="margin-top: 10px;">
+                <button type="button" class="btn-hk btn-sm" onclick="App.showPage('users'); setTimeout(() => App.openUserModal('${this.escapeHtml(teacher.UserID)}'), 120);">
+                  <i class="bi bi-sliders"></i> Phân quyền lớp ngay
+                </button>
+              </div>
+            </div>
+          </div>`;
+      } else {
+        classesHtml =
+          '<div class="tm-class-list">' +
+          classes
+            .map((c) => {
+              const cardCls = c.IsAlertRed
+                ? 'tm-class-card--red'
+                : c.DoneToday
+                  ? 'tm-class-card--done'
+                  : '';
+              const badgeCls = c.IsAlertRed
+                ? 'badge-hk--danger'
+                : c.DoneToday || c.StatusCode === 'COMPLETED'
+                  ? 'badge-hk--success'
+                  : c.StatusCode === 'UNCONFIGURED'
+                    ? 'badge-hk--warning'
+                    : 'badge-hk--info';
+              const badgeIcon = c.IsAlertRed
+                ? '<i class="bi bi-exclamation-octagon-fill"></i>'
+                : c.DoneToday
+                  ? '<i class="bi bi-check-circle-fill"></i>'
+                  : '<i class="bi bi-calendar2-week"></i>';
+
+              // Dải trạng thái hôm nay / quá ngày rõ nét
+              let stripCls = '';
+              let stripText = '';
+              if (c.MissingToday && c.TodaySession) {
+                stripCls = 'tm-status-strip--red';
+                const tSlot = c.TodaySession.timeRange ? ` • ${this.escapeHtml(c.TodaySession.timeRange)}` : '';
+                stripText = `<span><i class="bi bi-exclamation-triangle-fill" style="margin-right: 5px;"></i>Hôm nay (${this.escapeHtml(c.TodaySession.dayLabel)} ${this.escapeHtml(c.TodaySession.date)}${tSlot}) — <strong>Buổi ${c.TodaySession.sessionNo}: CHƯA ĐIỂM DANH!</strong></span>`;
+              } else if (c.DoneToday && c.TodaySession) {
+                stripCls = c.MissingPastCount > 0 ? 'tm-status-strip--red' : 'tm-status-strip--done';
+                const tSlot = c.TodaySession.timeRange ? ` • ${this.escapeHtml(c.TodaySession.timeRange)}` : '';
+                const pastWarn =
+                  c.MissingPastCount > 0
+                    ? ` • <strong style="color: #b91c1c;">Thiếu ${c.MissingPastCount} buổi trước chưa điểm danh!</strong>`
+                    : '';
+                stripText = `<span><i class="bi bi-check-circle-fill" style="margin-right: 5px;"></i>Hôm nay (${this.escapeHtml(c.TodaySession.dayLabel)} ${this.escapeHtml(c.TodaySession.date)}${tSlot}) — <strong>Buổi ${c.TodaySession.sessionNo}: Đã điểm danh</strong> (Có mặt: ${c.TodaySession.presentCount}/${c.StudentCount}, Vắng: ${c.TodaySession.absentCount})${pastWarn}</span>`;
+              } else if (c.MissingPastCount > 0) {
+                stripCls = 'tm-status-strip--red';
+                const pastList = (c.MissingPastSessions || [])
+                  .slice(0, 4)
+                  .map((s) => `Buổi ${s.sessionNo} (${s.date})`)
+                  .join(', ');
+                const more = c.MissingPastCount > 4 ? ` +${c.MissingPastCount - 4} buổi` : '';
+                stripText = `<span><i class="bi bi-exclamation-triangle-fill" style="margin-right: 5px;"></i><strong>CHƯA ĐIỂM DANH ${c.MissingPastCount} buổi đã tới ngày:</strong> ${this.escapeHtml(pastList + more)}</span>`;
+              } else if (c.NextSession) {
+                const nt = c.NextSession.timeRange ? ` (${this.escapeHtml(c.NextSession.timeRange)})` : '';
+                stripText = `<span><i class="bi bi-calendar-event" style="margin-right: 5px;"></i>Hôm nay lớp không có lịch • Buổi kế tiếp: <strong>Buổi ${c.NextSession.sessionNo} — ${this.escapeHtml(c.NextSession.dayLabel)} ${this.escapeHtml(c.NextSession.date)}${nt}</strong></span>`;
+              } else if (!c.ScheduleConfigured) {
+                stripText = `<span><i class="bi bi-exclamation-circle" style="margin-right: 5px;"></i>Lớp chưa cấu hình Ngày khai giảng &amp; Thứ học.</span>`;
+              } else {
+                stripCls = 'tm-status-strip--done';
+                stripText = `<span><i class="bi bi-check2-all" style="margin-right: 5px;"></i>Đã điểm danh đầy đủ các buổi đã học (${c.MarkedSessionsCount}/${c.ActiveScheduledCount} buổi).</span>`;
+              }
+
+              // Lưới chip từng buổi B1..BN (đỏ rực khi tới ngày mà chưa điểm danh!)
+              const sessionChipsHtml = (c.Sessions || [])
+                .map((s) => {
+                  let chipCls = '';
+                  let icon = '';
+                  let tip = `Buổi ${s.sessionNo} (${s.dayLabel} ${s.date}${s.timeRange ? ' ' + s.timeRange : ''})`;
+                  if (s.state === 'today_missing') {
+                    chipCls = 'tm-schip--today-missing';
+                    icon = '!';
+                    tip += ' — HÔM NAY CHƯA ĐIỂM DANH!';
+                  } else if (s.state === 'past_missing') {
+                    chipCls = 'tm-schip--missing';
+                    icon = '!';
+                    tip += ' — ĐÃ QUA NGÀY CHƯA ĐIỂM DANH!';
+                  } else if (s.state === 'today_done') {
+                    chipCls = 'tm-schip--today-done';
+                    icon = '✓';
+                    tip += ` — Hôm nay đã điểm danh (${s.presentCount}/${c.StudentCount})`;
+                  } else if (s.state === 'past_done') {
+                    chipCls = 'tm-schip--done';
+                    icon = '✓';
+                    tip += ` — Đã điểm danh (${s.presentCount}/${c.StudentCount})`;
+                  } else if (s.state === 'cancelled') {
+                    chipCls = 'tm-schip--cancelled';
+                    icon = 'Nghỉ';
+                    tip += ` — Đã báo nghỉ${s.overrideNote ? ': ' + s.overrideNote : ''}`;
+                  } else {
+                    tip += ' — Chưa tới ngày học';
+                  }
+                  return `
+                    <span class="tm-schip ${chipCls}" title="${this.escapeHtml(tip)}">
+                      <span>B${s.sessionNo}${icon ? ' ' + icon : ''}</span>
+                      <span style="font-size: 9.5px; opacity: 0.9;">${this.escapeHtml(s.date || '—')}</span>
+                    </span>`;
+                })
+                .join('');
+
+              return `
+                <div class="tm-class-card ${cardCls}">
+                  <div class="tm-class-card__head">
+                    <div>
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <strong style="font-size: 15px; color: var(--hk-brand-900);">${this.escapeHtml(c.ClassName)}</strong>
+                        ${c.Course ? `<span class="badge-hk badge-hk--muted" style="font-size: 11px;">Khóa ${this.escapeHtml(c.Course)}</span>` : ''}
+                        <span class="badge-hk ${badgeCls}" style="font-size: 11.5px;">${badgeIcon} ${this.escapeHtml(c.StatusLabel)}</span>
+                      </div>
+                      <div style="font-size: 12px; color: var(--hk-muted); margin-top: 4px;">
+                        Phòng: <strong>${this.escapeHtml(c.Room || '—')}</strong> • Sĩ số: <strong>${c.StudentCount} HV</strong> • Tiến độ: <strong>${c.MarkedSessionsCount}/${c.ActiveScheduledCount} buổi</strong> • ${this.escapeHtml(c.OpeningDate || 'Chưa có ngày khai giảng')}
+                      </div>
+                      <div style="margin-top: 5px;">${this.renderScheduleChipsHtml(c.Schedule)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      class="${c.IsAlertRed ? 'btn-soft-danger' : 'btn-hk-outline'} btn-sm"
+                      onclick="App.openClassAttendance('${this.escapeHtml(c.ClassID)}')"
+                    >
+                      <i class="bi bi-calendar2-check"></i> Mở bảng điểm danh
+                    </button>
+                  </div>
+
+                  <div class="tm-class-card__body">
+                    <div class="tm-status-strip ${stripCls}">
+                      ${stripText}
+                    </div>
+                    <div>
+                      <div style="font-size: 11.5px; font-weight: 700; color: var(--hk-muted); margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+                        <span>Tình trạng từng buổi học (B1–B${c.TotalSessions}):</span>
+                        <span style="font-weight: 600;">
+                          <span style="color: #dc2626;">■ Đỏ: Chưa điểm danh</span> &nbsp;
+                          <span style="color: #16a34a;">■ Xanh: Đã điểm danh</span> &nbsp;
+                          <span style="color: var(--hk-muted);">■ Xám: Chưa tới ngày / Nghỉ</span>
+                        </span>
+                      </div>
+                      <div class="tm-sessions-strip">${sessionChipsHtml}</div>
+                    </div>
+                  </div>
+                </div>`;
+            })
+            .join('') +
+          '</div>';
+      }
+
+      const roleBadge = teacher.IsAlertRed
+        ? `<span class="badge-hk badge-hk--danger"><i class="bi bi-exclamation-octagon-fill"></i> ${this.escapeHtml(teacher.StatusLabel)}</span>`
+        : teacher.StatusCode === 'TODAY_DONE'
+          ? `<span class="badge-hk badge-hk--success"><i class="bi bi-check-circle-fill"></i> ${this.escapeHtml(teacher.StatusLabel)}</span>`
+          : `<span class="badge-hk badge-hk--info">${this.escapeHtml(teacher.StatusLabel)}</span>`;
+
+      detailEl.innerHTML = `
+        <div class="hk-card tm-profile-card">
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <span class="hk-avatar" style="width: 44px; height: 44px; font-size: 16px; ${teacher.IsAlertRed ? 'background: #fee2e2; color: #b91c1c;' : ''}">${this.getInitials(teacher.FullName)}</span>
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <h2 style="margin: 0; font-size: 17px; color: var(--hk-brand-900);">${this.escapeHtml(teacher.FullName)}</h2>
+                ${roleBadge}
+              </div>
+              <div style="font-size: 12.5px; color: var(--hk-muted); margin-top: 3px;">
+                ${this.escapeHtml(teacher.Position)} • @${this.escapeHtml(teacher.Username)}
+                ${teacher.Phone ? ` • <i class="bi bi-telephone"></i> ${this.escapeHtml(teacher.Phone)}` : ''}
+                ${teacher.Email ? ` • ${this.escapeHtml(teacher.Email)}` : ''}
+              </div>
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="btn-hk-outline btn-sm" onclick="App.openTeacherStatsFromUsers('${this.escapeHtml(teacher.UserID)}')">
+              <i class="bi bi-bar-chart-line"></i> Thống kê buổi dạy
+            </button>
+            <button type="button" class="btn-hk-outline btn-sm" onclick="App.showPage('users'); setTimeout(() => App.openUserModal('${this.escapeHtml(teacher.UserID)}'), 120);">
+              <i class="bi bi-sliders"></i> Phân lớp
+            </button>
+          </div>
+        </div>
+        ${redAlertHtml}
+        ${classesHtml}`;
     },
 
     /* ===== SMART TOAST ===== */

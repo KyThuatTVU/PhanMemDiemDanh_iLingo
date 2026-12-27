@@ -44,8 +44,46 @@
 
     <!-- Thanh chọn lớp + thanh trạng thái hôm nay + thanh chọn nhanh trạng thái -->
     <div class="toolbar-card no-print att-toolbar-card">
-      <div id="att-class-pills" class="class-pills-bar">
-        <span class="text-muted" style="font-size: 13px;">Đang tải danh sách lớp...</span>
+      <div class="att-class-picker">
+        <div id="att-class-picker-bar" class="att-class-picker__head hidden">
+          <div class="att-class-picker__select-wrap">
+            <label class="att-class-picker__label" for="att-class-select">
+              <i class="bi bi-easel2-fill"></i>
+              <span>Chọn lớp:</span>
+            </label>
+            <select
+              id="att-class-select"
+              class="form-select att-class-select"
+              onchange="App.selectAttendanceClass(this.value)"
+              aria-label="Chọn lớp điểm danh"
+            ></select>
+          </div>
+          <div class="att-class-picker__tools">
+            <div class="input-wrap att-class-search-wrap">
+              <i class="bi bi-search input-icon"></i>
+              <input
+                id="att-class-search"
+                type="text"
+                class="form-control has-icon"
+                style="padding-top: 6px; padding-bottom: 6px; font-size: 13px;"
+                placeholder="Tìm nhanh lớp hoặc giáo viên..."
+                oninput="App.renderClassPills()"
+              />
+            </div>
+            <button
+              type="button"
+              id="att-class-expand-btn"
+              class="btn-hk-outline btn-sm hidden"
+              onclick="App.toggleAttendanceClassesExpand()"
+            >
+              <i class="bi bi-grid"></i>
+              <span>Xem tất cả</span>
+            </button>
+          </div>
+        </div>
+        <div id="att-class-pills" class="class-pills-bar">
+          <span class="text-muted" style="font-size: 13px;">Đang tải danh sách lớp...</span>
+        </div>
       </div>
 
       <div id="att-today-banner" class="att-today-banner hidden"></div>
