@@ -17,13 +17,31 @@ function verifyPassword_(inputPassword, storedPassword) {
   return stored === input;
 }
 
+/**
+ * Kiểm tra xem tài khoản có phải Quản trị viên chính (tài khoản mail chính ilingotracu@gmail.com / USR_ADMIN) hay không.
+ * Các tài khoản ADMIN khác do mail chính tạo ra có toàn quyền quản trị NHƯNG không được xóa lớp học
+ * và không được can thiệp vào tài khoản Quản trị viên chính.
+ */
+function isPrimaryAdmin_(userObj) {
+  if (!userObj) return false;
+  if (String(userObj.Role || '').trim().toUpperCase() !== APP_CONFIG.ROLES.ADMIN) return false;
+  const uid = String(userObj.UserID || '').trim().toUpperCase();
+  const uname = String(userObj.Username || '').trim().toLowerCase();
+  const email = String(userObj.Email || '').trim().toLowerCase();
+  const primaryId = String(APP_CONFIG.PRIMARY_ADMIN_ID || 'USR_ADMIN').trim().toUpperCase();
+  const primaryEmail = String(APP_CONFIG.PRIMARY_ADMIN_EMAIL || 'ilingotracu@gmail.com').trim().toLowerCase();
+  return uid === primaryId || uname === primaryEmail || (!!email && email === primaryEmail);
+}
+
 function createSession_(userObj) {
   const token = Utilities.getUuid().replace(/-/g, '') + '_' + Date.now();
   const sessionData = {
     UserID: String(userObj.UserID),
     Username: String(userObj.Username),
+    Email: String(userObj.Email || '').trim(),
     FullName: String(userObj.FullName || userObj.Username),
     Role: String(userObj.Role || APP_CONFIG.ROLES.TEACHER).toUpperCase(),
+    IsPrimaryAdmin: isPrimaryAdmin_(userObj),
     AllowedClasses: parseAllowedClassIds_(userObj.AllowedClasses),
     loginAt: Utilities.formatDate(
       new Date(),
@@ -77,15 +95,21 @@ function requireAuth_(token, allowedRoles) {
     }
     const liveRole = String(live.Role || APP_CONFIG.ROLES.TEACHER).trim().toUpperCase();
     const liveName = String(live.FullName || live.Username || user.FullName);
+    const liveEmail = String(live.Email || '').trim();
+    const liveIsPrimary = isPrimaryAdmin_(live);
     const liveAllowed = parseAllowedClassIds_(live.AllowedClasses);
     const prevAllowed = parseAllowedClassIds_(user.AllowedClasses);
     if (
       liveRole !== user.Role ||
       liveName !== user.FullName ||
+      liveEmail !== String(user.Email || '') ||
+      liveIsPrimary !== user.IsPrimaryAdmin ||
       liveAllowed.join(',') !== prevAllowed.join(',')
     ) {
       user.Role = liveRole;
       user.FullName = liveName;
+      user.Email = liveEmail;
+      user.IsPrimaryAdmin = liveIsPrimary;
       user.AllowedClasses = liveAllowed;
       CacheService.getScriptCache().put(
         sessionKey_(token),

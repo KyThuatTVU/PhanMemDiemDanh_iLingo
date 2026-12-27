@@ -581,6 +581,201 @@ function generateClassSessionSchedule_(openingDateStr, scheduleStr, totalSession
 }
 
 /**
+ * Tách chuỗi khung giờ "HH:MM-HH:MM" hoặc "HH:MM - HH:MM" thành { start, end, timeRange, durationHours }.
+ */
+function parseTimeSlotRange_(slotStr) {
+  const raw = String(slotStr || '').trim();
+  if (!raw) return { start: '', end: '', timeRange: '', durationHours: 0 };
+  const m = raw.match(/^(\d{1,2})\s*[:hg]\s*(\d{0,2})\s*(?:-|–|đến)\s*(\d{1,2})\s*[:hg]\s*(\d{0,2})$/i);
+  if (m) {
+    const start = normalizeTimeHHMM_(m[1], m[2]);
+    const end = normalizeTimeHHMM_(m[3], m[4]);
+    const timeRange = start && end ? start + '-' + end : start || end || '';
+    return {
+      start: start,
+      end: end,
+      timeRange: timeRange,
+      durationHours: calcTimeRangeDurationHours_(start, end),
+    };
+  }
+  return { start: '', end: '', timeRange: raw, durationHours: 0 };
+}
+
+/**
+ * Tìm danh sách N ngày tiếp theo khớp thứ học trong tuần (weekdays) bắt đầu SAU ngày afterIso,
+ * có thể bỏ qua skipCount buổi trùng thứ đầu tiên (dùng khi báo nghỉ lễ / đẩy lùi lịch hoặc nối thêm buổi).
+ */
+function generateNextScheduledDates_(afterIso, weekdays, countNeeded, skipCount) {
+  const result = [];
+  if (!afterIso || !Array.isArray(weekdays) || weekdays.length === 0 || countNeeded < 1) {
+    return result;
+  }
+  const parts = String(afterIso).split('-');
+  if (parts.length !== 3) return result;
+  const cursor = new Date(
+    Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
+  );
+  cursor.setUTCDate(cursor.getUTCDate() + 1); // bắt đầu từ ngày kế tiếp sau afterIso
+
+  let skipped = 0;
+  const needSkip = Math.max(0, parseInt(skipCount, 10) || 0);
+  let guard = 0;
+  while (result.length < countNeeded && guard < 2000) {
+    const dow = cursor.getUTCDay();
+    if (weekdays.indexOf(dow) !== -1) {
+      if (skipped < needSkip) {
+        skipped++;
+      } else {
+        const y = cursor.getUTCFullYear();
+        const m = ('0' + (cursor.getUTCMonth() + 1)).slice(-2);
+        const d = ('0' + cursor.getUTCDate()).slice(-2);
+        result.push(y + '-' + m + '-' + d);
+      }
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    guard++;
+  }
+  return result;
+}
+
+/**
+ * Hợp nhất lịch tự sinh của lớp (CLASSES) với các điều chỉnh riêng từng buổi (CLASS_SESSIONS):
+ * - Đổi ngày / học bù (CustomDateIso, CustomTimeSlot)
+ * - Nghỉ lễ đẩy lùi lịch (CustomDateIso, OverrideNote)
+ * - Admin mở khóa điểm danh bổ sung (AllowUnlock = 'TRUE')
+ * Là nguồn chân lý duy nhất cho lưới điểm danh, khóa điểm danh, và thống kê buổi dạy.
+ */
+function resolveClassSessions_(cls, classSessionRows) {
+  const totalSessions = Math.max(1, parseInt((cls && cls.TotalSessions) || 16, 10) || 16);
+  const autoSched = generateClassSessionSchedule_(
+    cls ? cls.OpeningDate : '',
+    cls ? cls.Schedule : '',
+    totalSessions
+  );
+
+  const metaBySno = {};
+  (Array.isArray(classSessionRows) ? classSessionRows : []).forEach(function (r) {
+    const sno = parseInt(r.SessionNo, 10);
+    if (!isNaN(sno) && sno >= 1 && sno <= totalSessions) {
+      metaBySno[sno] = r;
+    }
+  });
+
+  // Khung giờ dự phòng của lớp khi học bù sang thứ khác (ví dụ lớp T3-T5 bù sang T7)
+  let fallbackSlot = { start: '', end: '' };
+  if (autoSched.weekdays && autoSched.weekdays.length > 0) {
+    for (let i = 0; i < autoSched.weekdays.length; i++) {
+      const candidate = autoSched.dayTimes[autoSched.weekdays[i]];
+      if (candidate && (candidate.start || candidate.end)) {
+        fallbackSlot = candidate;
+        break;
+      }
+    }
+  }
+
+  const sessions = {};
+  let minIso = '';
+  let maxIso = '';
+  let hasOverrides = false;
+
+  for (let s = 1; s <= totalSessions; s++) {
+    const autoItem = autoSched.configured ? autoSched.sessions[s] : null;
+    const meta = metaBySno[s] || null;
+
+    const customIsoRaw = meta ? String(meta.CustomDateIso || '').trim() : '';
+    const customIso = customIsoRaw ? normalizeSessionDateIso_(customIsoRaw) : '';
+    const effectiveIso = customIso || (autoItem ? autoItem.isoDate : '');
+    const isRescheduled = !!(customIso && (!autoItem || customIso !== autoItem.isoDate));
+
+    const dow = effectiveIso ? getIsoWeekday_(effectiveIso) : (autoItem ? autoItem.dayOfWeek : -1);
+    const dayLabel = dow !== -1 ? formatWeekdayVn_(dow, true) : (autoItem ? autoItem.dayLabel : '');
+
+    // Xác định khung giờ & thời lượng hiệu lực cho buổi học
+    const customSlotRaw = meta ? String(meta.CustomTimeSlot || '').trim() : '';
+    let startTime = '';
+    let endTime = '';
+    let timeRange = '';
+    let durationHours = 0;
+
+    if (customSlotRaw) {
+      const parsedCustom = parseTimeSlotRange_(customSlotRaw);
+      startTime = parsedCustom.start;
+      endTime = parsedCustom.end;
+      timeRange = parsedCustom.timeRange;
+      durationHours = parsedCustom.durationHours;
+    } else if (isRescheduled && dow !== -1 && autoSched.dayTimes[dow] && (autoSched.dayTimes[dow].start || autoSched.dayTimes[dow].end)) {
+      startTime = autoSched.dayTimes[dow].start || '';
+      endTime = autoSched.dayTimes[dow].end || '';
+      timeRange = startTime && endTime ? startTime + '-' + endTime : startTime || endTime || '';
+      durationHours = calcTimeRangeDurationHours_(startTime, endTime);
+    } else if (autoItem && (autoItem.startTime || autoItem.endTime)) {
+      startTime = autoItem.startTime || '';
+      endTime = autoItem.endTime || '';
+      timeRange = autoItem.timeRange || '';
+      durationHours = autoItem.durationHours || 0;
+    } else if (fallbackSlot.start || fallbackSlot.end) {
+      startTime = fallbackSlot.start || '';
+      endTime = fallbackSlot.end || '';
+      timeRange = startTime && endTime ? startTime + '-' + endTime : startTime || endTime || '';
+      durationHours = calcTimeRangeDurationHours_(startTime, endTime);
+    }
+
+    const allowUnlock = meta ? String(meta.AllowUnlock || '').trim().toUpperCase() === 'TRUE' : false;
+    const overrideNote = meta ? String(meta.OverrideNote || '').trim() : '';
+    const substitute = meta ? String(meta.SubstituteTeacher || '').trim() : '';
+    const teacherId = meta ? String(meta.TeacherID || '').trim() : '';
+
+    if (isRescheduled || !!customSlotRaw || allowUnlock) {
+      hasOverrides = true;
+    }
+    if (effectiveIso) {
+      if (!minIso || effectiveIso < minIso) minIso = effectiveIso;
+      if (!maxIso || effectiveIso > maxIso) maxIso = effectiveIso;
+    }
+
+    sessions[s] = {
+      sessionNo: s,
+      date: effectiveIso ? formatIsoToShortDate_(effectiveIso) : '',
+      isoDate: effectiveIso,
+      autoIsoDate: autoItem ? autoItem.isoDate : '',
+      autoDate: autoItem ? autoItem.date : '',
+      dayOfWeek: dow,
+      dayLabel: dayLabel,
+      startTime: startTime,
+      endTime: endTime,
+      timeRange: timeRange,
+      durationHours: durationHours,
+      substitute: substitute,
+      teacherId: teacherId,
+      isCustomDate: !!customIso,
+      isRescheduled: isRescheduled,
+      customTimeSlot: customSlotRaw,
+      overrideNote: overrideNote,
+      allowUnlock: allowUnlock,
+    };
+  }
+
+  const displayRange =
+    minIso && maxIso
+      ? formatIsoToVnDate_(minIso) + ' - ' + formatIsoToVnDate_(maxIso)
+      : autoSched.displayRange;
+
+  return {
+    configured: autoSched.configured,
+    autoStartIso: autoSched.startIso,
+    autoEndIso: autoSched.endIso,
+    startIso: minIso || autoSched.startIso,
+    endIso: maxIso || autoSched.endIso,
+    displayRange: displayRange,
+    weekdays: autoSched.weekdays,
+    dayTimes: autoSched.dayTimes,
+    scheduleLabel: autoSched.scheduleLabel,
+    sessions: sessions,
+    hasOverrides: hasOverrides,
+  };
+}
+
+/**
  * Ghi đè hàng loạt nhiều dòng theo bảng (upsert theo khóa), tối ưu tốc độ trên Google Sheets.
  */
 function upsertRecordsBatch_(sheetName, keyFn, records) {

@@ -70,6 +70,17 @@
       return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
     },
 
+    isPrimaryAdmin(userObj) {
+      const u = userObj || this.state.user;
+      if (!u) return false;
+      if (String(u.Role || '').toUpperCase() !== 'ADMIN') return false;
+      if (typeof u.IsPrimaryAdmin === 'boolean') return u.IsPrimaryAdmin;
+      const uid = String(u.UserID || '').trim().toUpperCase();
+      const uname = String(u.Username || '').trim().toLowerCase();
+      const email = String(u.Email || '').trim().toLowerCase();
+      return uid === 'USR_ADMIN' || uname === 'ilingotracu@gmail.com' || email === 'ilingotracu@gmail.com';
+    },
+
     /* ===== Quản lý Token cục bộ ===== */
     getStoredToken() {
       return (
@@ -1336,9 +1347,9 @@
       const headerHtml = `
         <div class="day-time-head">
           <span>Thứ học</span>
-          <span>Từ giờ <strong style="color: var(--hk-danger);">*</strong></span>
+          <span>Từ giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
           <span></span>
-          <span>Đến giờ <strong style="color: var(--hk-danger);">*</strong></span>
+          <span>Đến giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
           <span style="text-align: right;">Thời lượng</span>
         </div>`;
 
@@ -1348,40 +1359,158 @@
             store[dow] = sampleSlot ? { start: sampleSlot.start || '', end: sampleSlot.end || '' } : { start: '', end: '' };
           }
           const slot = store[dow];
-          const st = slot.start || '';
-          const en = slot.end || '';
-          const isMissing = !st || !en;
-          const isErr = !!(st && en && en <= st);
-          const dur = this.calcTimeRangeDurationHours(st, en);
-          const durText = isErr ? 'Sai giờ' : isMissing ? 'Nhập giờ' : dur > 0 ? `${dur} giờ` : '—';
+          const stParsed = this.parseFlexibleTime24h(slot.start, false);
+          const enParsed = this.parseFlexibleTime24h(slot.end, false);
+          const stVal = stParsed.ok ? stParsed.value : String(slot.start || '').trim();
+          const enVal = enParsed.ok ? enParsed.value : String(slot.end || '').trim();
+          const isMissing = !stVal || !enVal;
+          const isBadFormat = (!stParsed.ok && !stParsed.empty) || (!enParsed.ok && !enParsed.empty);
+          const isRangeErr = !isBadFormat && !!(stVal && enVal && enVal <= stVal);
+          const isErr = isBadFormat || isRangeErr;
+          const dur = !isErr && !isMissing ? this.calcTimeRangeDurationHours(stVal, enVal) : 0;
+          const durText = isBadFormat ? 'Sai định dạng' : isRangeErr ? 'Sai giờ' : isMissing ? 'Nhập giờ' : dur > 0 ? `${dur} giờ` : '—';
           const dayFull = this.formatWeekdayVn(dow, false);
 
           return `
             <div class="day-time-row ${isErr ? 'day-time-row--error' : isMissing ? 'day-time-row--missing' : ''}" data-day="${dow}">
               <span class="day-time-row__badge">${this.escapeHtml(dayFull)}</span>
               <input
-                type="time"
+                type="text"
+                inputmode="numeric"
+                list="hk-time-presets-24h"
+                autocomplete="off"
+                placeholder="VD: 17:30"
                 class="form-control day-time-input"
                 aria-label="Giờ bắt đầu ${this.escapeHtml(dayFull)}"
-                value="${this.escapeHtml(st)}"
+                value="${this.escapeHtml(stVal)}"
                 required
-                onchange="App.handleDayTimeInputChange('${prefix}', ${dow}, 'start', this.value)"
+                oninput="App.handleDayTimeInputChange('${prefix}', ${dow}, 'start', this.value)"
+                onblur="App.handleDayTimeInputBlur('${prefix}', ${dow}, 'start', this)"
               />
               <span class="day-time-row__sep">–</span>
               <input
-                type="time"
+                type="text"
+                inputmode="numeric"
+                list="hk-time-presets-24h"
+                autocomplete="off"
+                placeholder="VD: 19:00"
                 class="form-control day-time-input"
                 aria-label="Giờ kết thúc ${this.escapeHtml(dayFull)}"
-                value="${this.escapeHtml(en)}"
+                value="${this.escapeHtml(enVal)}"
                 required
-                onchange="App.handleDayTimeInputChange('${prefix}', ${dow}, 'end', this.value)"
+                oninput="App.handleDayTimeInputChange('${prefix}', ${dow}, 'end', this.value)"
+                onblur="App.handleDayTimeInputBlur('${prefix}', ${dow}, 'end', this)"
               />
               <span class="day-time-row__dur" style="${isErr ? 'color: var(--hk-danger);' : isMissing ? 'color: var(--hk-warning);' : ''}">${durText}</span>
             </div>`;
         })
         .join('');
 
-      listEl.innerHTML = headerHtml + rowsHtml;
+      const hintHtml =
+        '<div style="font-size: 11.5px; color: var(--hk-muted); margin-top: 2px;">Mẹo: Nhập trực tiếp giờ 24h (VD: <strong>17:30</strong>, <strong>17h30</strong>, <strong>1730</strong>) hoặc bấm vào ô để chọn nhanh.</div>';
+
+      listEl.innerHTML = headerHtml + rowsHtml + hintHtml;
+    },
+
+    parseFlexibleTime24h(raw, isLiveTyping) {
+      const txt = String(raw || '').trim();
+      if (!txt) return { ok: true, value: '', empty: true };
+
+      // 1. Dạng có dấu phân cách: 17:30, 17h30, 17g30, 17.30, 17 30, 17h, 8h30
+      const sepM = txt.match(/^(\d{1,2})\s*[:hgH.,\s]\s*(\d{0,2})$/);
+      if (sepM) {
+        const hh = parseInt(sepM[1], 10);
+        const mStr = sepM[2];
+        if (isLiveTyping && mStr.length === 1) {
+          return { ok: false, value: '', pending: true };
+        }
+        const mm = mStr === '' ? 0 : parseInt(mStr, 10);
+        if (!isNaN(hh) && hh >= 0 && hh <= 23 && !isNaN(mm) && mm >= 0 && mm <= 59) {
+          return { ok: true, value: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` };
+        }
+        return { ok: false, value: '' };
+      }
+
+      // 2. Dạng gõ liền chữ số: 1730 -> 17:30, 830 -> 08:30, 17 -> 17:00
+      if (/^\d{1,4}$/.test(txt)) {
+        if (txt.length <= 2) {
+          if (isLiveTyping) return { ok: false, value: '', pending: true };
+          const hh = parseInt(txt, 10);
+          if (hh >= 0 && hh <= 23) {
+            return { ok: true, value: `${String(hh).padStart(2, '0')}:00` };
+          }
+          return { ok: false, value: '' };
+        }
+        if (txt.length === 3) {
+          if (isLiveTyping) return { ok: false, value: '', pending: true };
+          const hh = parseInt(txt.slice(0, 1), 10);
+          const mm = parseInt(txt.slice(1), 10);
+          if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+            return { ok: true, value: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` };
+          }
+          return { ok: false, value: '' };
+        }
+        if (txt.length === 4) {
+          const hh = parseInt(txt.slice(0, 2), 10);
+          const mm = parseInt(txt.slice(2), 10);
+          if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+            return { ok: true, value: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` };
+          }
+          return { ok: false, value: '' };
+        }
+      }
+
+      return { ok: false, value: '' };
+    },
+
+    formatFlexibleTimeInput(inputEl) {
+      if (!inputEl) return '';
+      const parsed = this.parseFlexibleTime24h(inputEl.value, false);
+      if (parsed.ok && !parsed.empty) {
+        inputEl.value = parsed.value;
+        return parsed.value;
+      }
+      return String(inputEl.value || '').trim();
+    },
+
+    updateDayTimeRowDom(prefix, dow, isLiveTyping) {
+      const listEl = document.getElementById(`${prefix}-day-times-list`);
+      if (!listEl) return;
+      const row = listEl.querySelector(`.day-time-row[data-day="${dow}"]`);
+      if (!row) return;
+      const store = (this.state.formDayTimes && this.state.formDayTimes[prefix]) || {};
+      const slot = store[dow] || { start: '', end: '' };
+      const stP = this.parseFlexibleTime24h(slot.start, !!isLiveTyping);
+      const enP = this.parseFlexibleTime24h(slot.end, !!isLiveTyping);
+
+      const isPending = !!stP.pending || !!enP.pending;
+      const isBadFormat = (!stP.ok && !stP.empty && !stP.pending) || (!enP.ok && !enP.empty && !enP.pending);
+      const st = stP.ok ? stP.value : '';
+      const en = enP.ok ? enP.value : '';
+      const isMissing = !isPending && !isBadFormat && (!st || !en);
+      const isRangeErr = !isPending && !isBadFormat && !!(st && en && en <= st);
+      const isErr = isBadFormat || isRangeErr;
+      const dur = !isErr && !isMissing && !isPending ? this.calcTimeRangeDurationHours(st, en) : 0;
+      const durText = isPending
+        ? 'Đang nhập...'
+        : isBadFormat
+          ? 'Sai định dạng'
+          : isRangeErr
+            ? 'Sai giờ'
+            : isMissing
+              ? 'Nhập giờ'
+              : dur > 0
+                ? `${dur} giờ`
+                : '—';
+
+      row.classList.toggle('day-time-row--error', isErr);
+      row.classList.toggle('day-time-row--missing', !isErr && isMissing);
+
+      const durEl = row.querySelector('.day-time-row__dur');
+      if (durEl) {
+        durEl.textContent = durText;
+        durEl.style.color = isErr ? 'var(--hk-danger)' : isMissing ? 'var(--hk-warning)' : '';
+      }
     },
 
     handleDayTimeInputChange(prefix, dow, field, value) {
@@ -1390,8 +1519,22 @@
       if (!this.state.formDayTimes[prefix][dow]) {
         this.state.formDayTimes[prefix][dow] = { start: '', end: '' };
       }
-      this.state.formDayTimes[prefix][dow][field] = String(value || '').trim();
-      this.renderClassDayTimeRows(prefix);
+      const raw = String(value || '').trim();
+      const parsed = this.parseFlexibleTime24h(raw, true);
+      this.state.formDayTimes[prefix][dow][field] = parsed.ok && !parsed.empty ? parsed.value : raw;
+      this.updateDayTimeRowDom(prefix, dow, true);
+      this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true });
+    },
+
+    handleDayTimeInputBlur(prefix, dow, field, inputEl) {
+      if (!this.state.formDayTimes) this.state.formDayTimes = { cf: {}, pc: {}, cm: {} };
+      if (!this.state.formDayTimes[prefix]) this.state.formDayTimes[prefix] = {};
+      if (!this.state.formDayTimes[prefix][dow]) {
+        this.state.formDayTimes[prefix][dow] = { start: '', end: '' };
+      }
+      const formatted = this.formatFlexibleTimeInput(inputEl);
+      this.state.formDayTimes[prefix][dow][field] = formatted;
+      this.updateDayTimeRowDom(prefix, dow, false);
       this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true });
     },
 
@@ -1566,7 +1709,7 @@
       const selectedDays = this.getSelectedDaysForPrefix(prefix);
       const dayLabel = selectedDays.map((d) => this.formatWeekdayVn(d, true)).join(', ');
 
-      // Đọc khung giờ riêng của từng thứ đang được chọn
+      // Đọc khung giờ riêng của từng thứ đang được chọn (chuẩn hóa linh hoạt dạng 24h: 17:30, 17h30, 1730)
       const store = (this.state.formDayTimes && this.state.formDayTimes[prefix]) || {};
       const activeDayTimes = {};
       const missingDays = [];
@@ -1574,11 +1717,19 @@
       for (let i = 0; i < selectedDays.length; i++) {
         const d = selectedDays[i];
         const slot = store[d] || { start: '', end: '' };
-        const st = String(slot.start || '').trim();
-        const en = String(slot.end || '').trim();
+        const stRaw = String(slot.start || '').trim();
+        const enRaw = String(slot.end || '').trim();
+        const stP = this.parseFlexibleTime24h(stRaw, false);
+        const enP = this.parseFlexibleTime24h(enRaw, false);
+        const st = stP.ok ? stP.value : '';
+        const en = enP.ok ? enP.value : '';
         activeDayTimes[d] = { start: st, end: en };
-        if (!st || !en) {
+        if (!stRaw || !enRaw) {
           missingDays.push(this.formatWeekdayVn(d, false));
+        } else if (!stP.ok || !enP.ok) {
+          if (!timeError) {
+            timeError = `${this.formatWeekdayVn(d, false)}: Khung giờ chưa đúng định dạng 24h (VD: 17:30 hoặc 17h30).`;
+          }
         } else if (!timeError && en <= st) {
           timeError = `${this.formatWeekdayVn(d, false)}: Giờ kết thúc (${en}) phải sau Giờ bắt đầu (${st}).`;
         }
@@ -1736,13 +1887,22 @@
           reason: '',
         };
       }
+      if (sObj && sObj.allowUnlock) {
+        return {
+          state: 'unlocked',
+          iso: iso,
+          rawDate: rawDate,
+          editable: true,
+          reason: '',
+        };
+      }
       if (iso < today.iso) {
         return {
           state: 'past',
           iso: iso,
           rawDate: rawDate,
           editable: false,
-          reason: `Buổi ${sessionNo} (${rawDate}) đã qua ngày — chỉ điểm danh ngày hiện hành (${today.displayStr}), không thể điểm danh lùi.`,
+          reason: `Buổi ${sessionNo} (${rawDate}) đã qua ngày — chỉ điểm danh ngày hiện hành (${today.displayStr}) hoặc khi Admin mở khóa bổ sung.`,
         };
       }
       return {
@@ -1750,7 +1910,7 @@
         iso: iso,
         rawDate: rawDate,
         editable: false,
-        reason: `Buổi ${sessionNo} (${rawDate}) chưa đến ngày học — chỉ điểm danh ngày hiện hành (${today.displayStr}), không thể điểm danh trước.`,
+        reason: `Buổi ${sessionNo} (${rawDate}) chưa đến ngày học — chỉ điểm danh ngày hiện hành (${today.displayStr}) hoặc khi Admin mở khóa bổ sung.`,
       };
     },
 
@@ -1763,23 +1923,29 @@
       let nextSession = null;
       let lastPastSession = null;
       const futureMarkedSessions = [];
+      const unlockedSessions = [];
 
       for (let s = 1; s <= total; s++) {
         const sObj = sessions[s];
         const raw = (sObj && sObj.date) || '';
         const iso = (sObj && sObj.isoDate) || this.parseSessionDateIso(raw);
         if (!iso) continue;
+        if (sObj && sObj.allowUnlock && iso !== todayIso) {
+          unlockedSessions.push({ sessionNo: s, date: raw, iso: iso });
+        }
         if (iso === todayIso && !todaySessionNo) {
           todaySessionNo = s;
         } else if (iso > todayIso) {
           if (!nextSession) nextSession = { sessionNo: s, date: raw, iso: iso };
           const hasMarks = students.some((st) => st.marks && st.marks[s]);
-          if (hasMarks) futureMarkedSessions.push({ sessionNo: s, date: raw, iso: iso });
+          if (hasMarks && !(sObj && sObj.allowUnlock)) {
+            futureMarkedSessions.push({ sessionNo: s, date: raw, iso: iso });
+          }
         } else if (iso < todayIso) {
           lastPastSession = { sessionNo: s, date: raw, iso: iso };
         }
       }
-      return { todaySessionNo, nextSession, lastPastSession, futureMarkedSessions };
+      return { todaySessionNo, nextSession, lastPastSession, futureMarkedSessions, unlockedSessions };
     },
 
     renderTodayAttendanceBanner() {
@@ -1817,10 +1983,23 @@
         return;
       }
 
-      const { todaySessionNo, nextSession, futureMarkedSessions } = this.findTodayAndNextSession(g);
+      const { todaySessionNo, nextSession, lastPastSession, futureMarkedSessions, unlockedSessions } =
+        this.findTodayAndNextSession(g);
       const firstS = (g.sessions && g.sessions[1]) || {};
       const firstIso = firstS.isoDate || g.openingStartIso || '';
       const schedLabel = g.scheduleLabel || (g.classInfo && g.classInfo.Schedule) || '';
+      const defaultAdjustSno =
+        todaySessionNo ||
+        (unlockedSessions[0] && unlockedSessions[0].sessionNo) ||
+        (nextSession && nextSession.sessionNo) ||
+        (lastPastSession && lastPastSession.sessionNo) ||
+        1;
+
+      const adjustBtn = isAdmin
+        ? `<button type="button" class="btn-hk-outline btn-sm" onclick="App.openSessionAdjustModal(${defaultAdjustSno})">
+             <i class="bi bi-calendar2-week"></i> Đổi ngày / Nghỉ lễ / Mở khóa
+           </button>`
+        : '';
 
       const clearFutureBtn =
         isAdmin && futureMarkedSessions.length > 0
@@ -1829,15 +2008,38 @@
              </button>`
           : '';
 
+      const actionsWrap =
+        adjustBtn || clearFutureBtn
+          ? `<div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">${adjustBtn}${clearFutureBtn}</div>`
+          : '';
+
+      const unlockedPart =
+        unlockedSessions.length > 0
+          ? ` • <span style="color: #b45309;"><i class="bi bi-unlock-fill"></i> Admin đang mở bổ sung: ${unlockedSessions
+              .map((u) => `Buổi ${u.sessionNo} (${this.escapeHtml(u.date)})`)
+              .join(', ')}</span>`
+          : '';
+
       if (todaySessionNo > 0) {
         const todaySObj = (g.sessions && g.sessions[todaySessionNo]) || {};
         const timePart = todaySObj.timeRange ? ` (${this.escapeHtml(todaySObj.timeRange)})` : '';
+        const makeupTag = todaySObj.isRescheduled ? ' <span class="badge-hk badge-hk--warning" style="padding: 1px 7px; font-size: 11px;">Lịch bù/đổi</span>' : '';
         banner.innerHTML = `
           <span>
             <i class="bi bi-calendar-check-fill" style="color: var(--hk-brand-700); margin-right: 5px;"></i>
-            Hôm nay (<strong>${this.escapeHtml(todayDowLabel)}, ${today.displayStr}</strong>) đang mở điểm danh <strong>Buổi ${todaySessionNo}${timePart}</strong> • Điểm danh xong sẽ tự động thống kê buổi dạy cho giáo viên lớp này.
+            Hôm nay (<strong>${this.escapeHtml(todayDowLabel)}, ${today.displayStr}</strong>) đang mở điểm danh <strong>Buổi ${todaySessionNo}${timePart}</strong>${makeupTag}${unlockedPart} • Điểm danh xong sẽ tự động thống kê buổi dạy cho giáo viên lớp này.
           </span>
-          ${clearFutureBtn}`;
+          ${actionsWrap}`;
+      } else if (unlockedSessions.length > 0) {
+        banner.classList.add('att-today-banner--pending');
+        banner.innerHTML = `
+          <span>
+            <i class="bi bi-unlock-fill" style="margin-right: 5px;"></i>
+            Hôm nay là <strong>${this.escapeHtml(todayDowLabel)} (${today.displayStr})</strong> — Admin đang mở khóa điểm danh bổ sung cho: <strong>${unlockedSessions
+              .map((u) => `Buổi ${u.sessionNo} (${this.escapeHtml(u.date)})`)
+              .join(', ')}</strong>.
+          </span>
+          ${actionsWrap}`;
       } else if (firstIso && today.iso < firstIso) {
         banner.classList.add('att-today-banner--pending');
         banner.innerHTML = `
@@ -1845,7 +2047,7 @@
             <i class="bi bi-lock-fill" style="margin-right: 5px;"></i>
             Chưa đến ngày khai giảng (<strong>${this.formatIsoToVnDate(firstIso)}</strong>) — chưa thể mở sổ điểm danh. Hôm nay là ${this.escapeHtml(todayDowLabel)}, ${today.displayStr}.
           </span>
-          ${clearFutureBtn}`;
+          ${actionsWrap}`;
       } else if (nextSession) {
         banner.classList.add('att-today-banner--danger');
         banner.innerHTML = `
@@ -1853,14 +2055,14 @@
             <i class="bi bi-calendar-x-fill" style="margin-right: 5px;"></i>
             Hôm nay là <strong>${this.escapeHtml(todayDowLabel)} (${today.displayStr})</strong> — lớp không có buổi học hôm nay (lịch: <strong>${this.escapeHtml(schedLabel)}</strong>). Buổi tiếp theo: <strong>Buổi ${nextSession.sessionNo} (${this.escapeHtml(nextSession.date)})</strong>.
           </span>
-          ${clearFutureBtn}`;
+          ${actionsWrap}`;
       } else {
         banner.innerHTML = `
           <span>
             <i class="bi bi-lock-fill" style="margin-right: 5px;"></i>
             Khóa học đã kết thúc (${this.escapeHtml((g.classInfo && g.classInfo.OpeningDate) || '')}) — các buổi đã khóa (chỉ xem).
           </span>
-          ${clearFutureBtn}`;
+          ${actionsWrap}`;
       }
     },
 
@@ -1906,8 +2108,9 @@
     },
 
     detectDefaultSessionNo(g) {
-      const { todaySessionNo, nextSession, lastPastSession } = this.findTodayAndNextSession(g);
+      const { todaySessionNo, unlockedSessions, nextSession, lastPastSession } = this.findTodayAndNextSession(g);
       if (todaySessionNo > 0) return todaySessionNo;
+      if (unlockedSessions && unlockedSessions.length > 0) return unlockedSessions[0].sessionNo;
       if (nextSession) return nextSession.sessionNo;
       if (lastPastSession) return lastPastSession.sessionNo;
       return 1;
@@ -1941,7 +2144,12 @@
         const so = sessions[s] || {};
         const hasMarks = students.some((st) => st.marks && st.marks[s]);
         const sLock = this.getSessionLockState(s);
-        const subText = sLock.state === 'today' ? 'Hôm nay' : (so.date || '—');
+        const subText =
+          sLock.state === 'today'
+            ? 'Hôm nay'
+            : sLock.state === 'unlocked'
+              ? `Mở • ${so.date || '—'}`
+              : (so.isRescheduled ? `${so.date || '—'}*` : (so.date || '—'));
         pillsHtml += `
           <button
             type="button"
@@ -1964,14 +2172,34 @@
 
       const isClosed = this.isCurrentGridClassClosed();
       const curHasMarks = students.some((st) => st.marks && st.marks[curS]);
+      const singleAdjustBtn =
+        isAdmin && !isClosed && this.isCurrentGridScheduleConfigured(g)
+          ? `<button type="button" class="btn-hk-outline btn-sm" onclick="App.openSessionAdjustModal(${curS})">
+               <i class="bi bi-calendar2-week"></i> Đổi ngày / Mở khóa
+             </button>`
+          : '';
       let lockBannerHtml = '';
-      if (lockState.editable) {
+      if (lockState.state === 'today') {
         lockBannerHtml = `
           <div class="att-single-lock-banner att-single-lock-banner--today">
             <span><i class="bi bi-check-circle-fill"></i> Đang mở điểm danh hôm nay (${today.displayStr})</span>
-            <button type="button" class="btn-hk btn-sm" onclick="App.fillSessionPresent(${curS}); App.renderSingleSessionView();">
-              <i class="bi bi-check2-all"></i> Có mặt cả lớp
-            </button>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              ${singleAdjustBtn}
+              <button type="button" class="btn-hk btn-sm" onclick="App.fillSessionPresent(${curS}); App.renderSingleSessionView();">
+                <i class="bi bi-check2-all"></i> Có mặt cả lớp
+              </button>
+            </div>
+          </div>`;
+      } else if (lockState.state === 'unlocked') {
+        lockBannerHtml = `
+          <div class="att-single-lock-banner att-single-lock-banner--openable">
+            <span><i class="bi bi-unlock-fill"></i> Admin đang mở khóa điểm danh bổ sung cho Buổi ${curS} (${this.escapeHtml(sObj.date || '—')})</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              ${singleAdjustBtn}
+              <button type="button" class="btn-hk btn-sm" onclick="App.fillSessionPresent(${curS}); App.renderSingleSessionView();">
+                <i class="bi bi-check2-all"></i> Có mặt cả lớp
+              </button>
+            </div>
           </div>`;
       } else if (lockState.state === 'unconfigured') {
         const configBtn = isAdmin
@@ -1994,7 +2222,10 @@
         lockBannerHtml = `
           <div class="att-single-lock-banner">
             <span><i class="bi bi-lock-fill"></i> ${this.escapeHtml(lockState.reason)}</span>
-            ${clearBtn}
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              ${singleAdjustBtn}
+              ${clearBtn}
+            </div>
           </div>`;
       }
 
@@ -2340,8 +2571,9 @@
 
       const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
       const isClosed = this.isCurrentGridClassClosed();
+      const canAdjustSession = isAdmin && !isClosed && this.isCurrentGridScheduleConfigured(g);
 
-      // Hàng 2: SESSION (1..total + nút ✓ chỉ hiện cho buổi có ngày đúng bằng hôm nay)
+      // Hàng 2: SESSION (1..total + nút ✓ cho buổi hôm nay hoặc buổi Admin mở khóa)
       let sessionCells = '';
       let dateCells = '';
       let subCells = '';
@@ -2354,19 +2586,26 @@
         const lockState = this.getSessionLockState(s);
         const hasFutureMarks =
           lockState.state === 'future' && students.some((st) => st.marks && st.marks[s]);
-        const colStateCls = lockState.editable
-          ? 'att-col--today'
-          : hasFutureMarks
-            ? 'att-col--invalid'
-            : 'att-col--locked';
+        const colStateCls =
+          lockState.state === 'today'
+            ? 'att-col--today'
+            : lockState.state === 'unlocked'
+              ? 'att-col--unlocked'
+              : hasFutureMarks
+                ? 'att-col--invalid'
+                : 'att-col--locked';
 
         let actionBtnHtml = '';
         if (lockState.editable) {
+          const fillTitle =
+            lockState.state === 'unlocked'
+              ? `Đánh dấu có mặt cả lớp cho buổi ${s} (Admin đang mở khóa)`
+              : `Đánh dấu có mặt cả lớp cho buổi ${s} (hôm nay)`;
           actionBtnHtml = `
             <button
               type="button"
               class="att-fill-btn"
-              title="Đánh dấu có mặt cả lớp cho buổi ${s} (hôm nay)"
+              title="${this.escapeHtml(fillTitle)}"
               onclick="App.fillSessionPresent(${s})"
             >✓</button>`;
         } else if (hasFutureMarks && isAdmin && !isClosed) {
@@ -2393,18 +2632,45 @@
           </th>`;
 
         const timeTitlePart = sObj.timeRange ? ` (${sObj.dayLabel ? sObj.dayLabel + ' ' : ''}${sObj.timeRange})` : '';
-        dateCells += `
-          <th class="att-session-col ${sepCls} ${colStateCls}">
-            <input
-              type="text"
-              class="grid-date-input"
-              placeholder="—"
-              title="${sObj.date ? 'Ngày học tự động của Buổi ' + s + ': ' + sObj.date + timeTitlePart : 'Chưa có lịch khai giảng'}"
-              value="${this.escapeHtml(sObj.date)}"
-              readonly
-            />
-            ${sObj.timeRange ? `<span class="att-session-time-sub">${this.escapeHtml(sObj.timeRange)}</span>` : ''}
-          </th>`;
+        const origPart = sObj.isRescheduled && sObj.autoDate ? ` • Lịch gốc: ${sObj.autoDate}` : '';
+        const notePart = sObj.overrideNote ? ` • ${sObj.overrideNote}` : '';
+        const unlockPart = sObj.allowUnlock ? ' • Admin đang mở khóa điểm danh' : '';
+        const clickHint = canAdjustSession ? ' — Bấm để đổi ngày, báo nghỉ lễ hoặc mở khóa' : '';
+        const dateTooltip = sObj.date
+          ? `Buổi ${s}: ${sObj.date}${timeTitlePart}${origPart}${notePart}${unlockPart}${clickHint}`
+          : 'Chưa có lịch khai giảng';
+
+        const tagsHtml =
+          (sObj.isRescheduled ? '<span class="grid-date-tag">Bù</span>' : '') +
+          (sObj.allowUnlock ? '<span class="grid-date-tag grid-date-tag--unlock" title="Admin đang mở khóa"><i class="bi bi-unlock-fill"></i></span>' : '');
+
+        if (canAdjustSession) {
+          const btnExtraCls =
+            (sObj.isRescheduled ? ' grid-date-btn--rescheduled' : '') +
+            (sObj.allowUnlock ? ' grid-date-btn--unlocked' : '');
+          dateCells += `
+            <th class="att-session-col ${sepCls} ${colStateCls}">
+              <button
+                type="button"
+                class="grid-date-btn${btnExtraCls}"
+                title="${this.escapeHtml(dateTooltip)}"
+                onclick="App.openSessionAdjustModal(${s})"
+              >
+                <span>${this.escapeHtml(sObj.date || '—')}</span>
+                ${tagsHtml}
+              </button>
+              ${sObj.timeRange ? `<span class="att-session-time-sub">${this.escapeHtml(sObj.timeRange)}</span>` : ''}
+            </th>`;
+        } else {
+          dateCells += `
+            <th class="att-session-col ${sepCls} ${colStateCls}">
+              <div class="grid-date-static" title="${this.escapeHtml(dateTooltip)}">
+                <span>${this.escapeHtml(sObj.date || '—')}</span>
+                ${tagsHtml}
+              </div>
+              ${sObj.timeRange ? `<span class="att-session-time-sub">${this.escapeHtml(sObj.timeRange)}</span>` : ''}
+            </th>`;
+        }
 
         subCells += `
           <th class="att-session-col ${sepCls} ${colStateCls}">
@@ -2438,11 +2704,14 @@
             const lockState = this.getSessionLockState(s);
             const hasFutureMarks =
               lockState.state === 'future' && students.some((item) => item.marks && item.marks[s]);
-            const colStateCls = lockState.editable
-              ? 'att-col--today'
-              : hasFutureMarks
-                ? 'att-col--invalid'
-                : 'att-col--locked';
+            const colStateCls =
+              lockState.state === 'today'
+                ? 'att-col--today'
+                : lockState.state === 'unlocked'
+                  ? 'att-col--unlocked'
+                  : hasFutureMarks
+                    ? 'att-col--invalid'
+                    : 'att-col--locked';
             const lockedBtnCls = lockState.editable ? '' : 'is-locked';
             const titleTxt = lockState.editable
               ? `${st.FullName} • Buổi ${s}: ${disp.title}`
@@ -2823,6 +3092,452 @@
       } finally {
         btn.disabled = false;
         btn.textContent = 'Lưu thông tin';
+      }
+    },
+
+    /* ===== Hộp thoại Điều chỉnh lịch buổi học (Học bù / Nghỉ lễ đẩy lịch / Admin mở khóa) ===== */
+    generateNextScheduledDates(afterIso, weekdays, countNeeded, skipCount) {
+      const result = [];
+      if (!afterIso || !Array.isArray(weekdays) || weekdays.length === 0 || countNeeded < 1) {
+        return result;
+      }
+      const parts = String(afterIso).split('-');
+      if (parts.length !== 3) return result;
+      const cursor = new Date(
+        Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
+      );
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      let skipped = 0;
+      const needSkip = Math.max(0, parseInt(skipCount, 10) || 0);
+      let guard = 0;
+      while (result.length < countNeeded && guard < 2000) {
+        if (weekdays.includes(cursor.getUTCDay())) {
+          if (skipped < needSkip) {
+            skipped++;
+          } else {
+            const y = cursor.getUTCFullYear();
+            const m = String(cursor.getUTCMonth() + 1).padStart(2, '0');
+            const d = String(cursor.getUTCDate()).padStart(2, '0');
+            result.push(`${y}-${m}-${d}`);
+          }
+        }
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+        guard++;
+      }
+      return result;
+    },
+
+    openSessionAdjustModal(sessionNo) {
+      const g = this.state.gridData;
+      if (!g || !g.classInfo) {
+        this.toast('Vui lòng chọn một lớp học trước.', 'warning');
+        return;
+      }
+      if (!this.state.user || this.state.user.Role !== 'ADMIN') {
+        this.toast('Chỉ Quản trị viên mới có quyền điều chỉnh lịch buổi học.', 'danger');
+        return;
+      }
+      if (this.isCurrentGridClassClosed()) {
+        this.toast('Lớp học này đã đóng sổ — không thể điều chỉnh lịch.', 'warning');
+        return;
+      }
+      if (!this.isCurrentGridScheduleConfigured(g)) {
+        this.toast('Lớp chưa cấu hình Ngày khai giảng và Thứ học.', 'warning');
+        return;
+      }
+
+      const total = g.totalSessions || 16;
+      const sessions = g.sessions || {};
+      const selEl = document.getElementById('sa-session-select');
+      if (selEl) {
+        let opts = '';
+        for (let s = 1; s <= total; s++) {
+          const so = sessions[s] || {};
+          const tags = [];
+          if (so.isRescheduled) tags.push('Đổi/Bù');
+          if (so.allowUnlock) tags.push('Đang mở khóa');
+          const tagTxt = tags.length ? ` [${tags.join(', ')}]` : '';
+          const dayPart = so.dayLabel ? `${so.dayLabel} ` : '';
+          const datePart = so.isoDate ? this.formatIsoToVnDate(so.isoDate) : so.date || '—';
+          opts += `<option value="${s}">Buổi ${s} — ${dayPart}${datePart}${so.timeRange ? ' (' + so.timeRange + ')' : ''}${tagTxt}</option>`;
+        }
+        selEl.innerHTML = opts;
+      }
+
+      const targetSno = Math.min(Math.max(parseInt(sessionNo, 10) || 1, 1), total);
+      if (selEl) selEl.value = String(targetSno);
+
+      document.getElementById('sa-error').classList.add('hidden');
+      document.getElementById('sa-title').textContent = `Điều chỉnh lịch buổi học • ${g.classInfo.ClassName || ''}`;
+      this.handleSessionAdjustSelectChange(targetSno);
+      this.setSessionAdjustMode('reschedule');
+      document.getElementById('modal-session-adjust').classList.remove('hidden');
+    },
+
+    closeSessionAdjustModal() {
+      const m = document.getElementById('modal-session-adjust');
+      if (m) m.classList.add('hidden');
+    },
+
+    handleSessionAdjustBackdropClose(event) {
+      if (event.target.id === 'modal-session-adjust') this.closeSessionAdjustModal();
+    },
+
+    handleSessionAdjustSelectChange(sessionNo) {
+      const g = this.state.gridData;
+      if (!g) return;
+      const sno = parseInt(sessionNo, 10) || 1;
+      const sObj = (g.sessions && g.sessions[sno]) || {};
+      const lockState = this.getSessionLockState(sno);
+
+      // Thông tin buổi hiện tại
+      const infoEl = document.getElementById('sa-current-info');
+      if (infoEl) {
+        const curDateVn = sObj.isoDate ? this.formatIsoToVnDate(sObj.isoDate) : sObj.date || '—';
+        const curDay = sObj.dayLabel ? `${sObj.dayLabel}, ` : '';
+        const statusBadge =
+          lockState.state === 'today'
+            ? '<span class="badge-hk badge-hk--success">Đang mở (Hôm nay)</span>'
+            : lockState.state === 'unlocked'
+              ? '<span class="badge-hk badge-hk--warning"><i class="bi bi-unlock-fill"></i> Admin đang mở khóa</span>'
+              : '<span class="badge-hk badge-hk--muted"><i class="bi bi-lock-fill"></i> Đang khóa</span>';
+        const origHtml =
+          sObj.isRescheduled && sObj.autoIsoDate
+            ? `<div>Lịch gốc ban đầu: <strong>${this.formatIsoToVnDate(sObj.autoIsoDate)}</strong>${sObj.overrideNote ? ` • <em>${this.escapeHtml(sObj.overrideNote)}</em>` : ''}</div>`
+            : sObj.overrideNote
+              ? `<div>Ghi chú điều chỉnh: <em>${this.escapeHtml(sObj.overrideNote)}</em></div>`
+              : '';
+        infoEl.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <span><strong>Buổi ${sno}:</strong> ${this.escapeHtml(curDay + curDateVn)}${sObj.timeRange ? ` • ${this.escapeHtml(sObj.timeRange)}` : ''}</span>
+            ${statusBadge}
+          </div>
+          ${origHtml}`;
+      }
+
+      // Nạp sẵn giá trị cho các panel
+      const dateEl = document.getElementById('sa-new-date');
+      const stEl = document.getElementById('sa-start-time');
+      const enEl = document.getElementById('sa-end-time');
+      const noteReEl = document.getElementById('sa-note-reschedule');
+      const unlockReEl = document.getElementById('sa-unlock-reschedule');
+      const shiftEl = document.getElementById('sa-shift-count');
+      const noteHolEl = document.getElementById('sa-note-holiday');
+      const unlockTogEl = document.getElementById('sa-unlock-toggle');
+      const noteUnlEl = document.getElementById('sa-note-unlock');
+
+      if (dateEl) dateEl.value = sObj.isoDate || '';
+      if (stEl) stEl.value = sObj.startTime || '';
+      if (enEl) enEl.value = sObj.endTime || '';
+      if (noteReEl) noteReEl.value = sObj.overrideNote || '';
+      if (unlockReEl) unlockReEl.checked = !!sObj.allowUnlock;
+      if (shiftEl) shiftEl.value = '1';
+      if (noteHolEl) noteHolEl.value = '';
+      if (unlockTogEl) unlockTogEl.checked = !sObj.allowUnlock; // Gợi ý đảo trạng thái (nếu đang khóa -> tick mở sẵn)
+      if (noteUnlEl) noteUnlEl.value = sObj.overrideNote || '';
+
+      const resetOneBtn = document.getElementById('sa-reset-one-btn');
+      const resetAllBtn = document.getElementById('sa-reset-all-btn');
+      const hasSessionOverride = !!(sObj.isRescheduled || sObj.customTimeSlot || sObj.allowUnlock || sObj.overrideNote);
+      if (resetOneBtn) resetOneBtn.classList.toggle('hidden', !hasSessionOverride);
+      if (resetAllBtn) resetAllBtn.classList.toggle('hidden', !g.hasOverrides);
+
+      this.updateSessionAdjustPreview();
+    },
+
+    setSessionAdjustMode(mode) {
+      const m = mode || 'reschedule';
+      const modeInput = document.getElementById('sa-mode');
+      if (modeInput) modeInput.value = m;
+
+      document.querySelectorAll('#modal-session-adjust .sa-mode-tab').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.mode === m);
+      });
+
+      const pRe = document.getElementById('sa-panel-reschedule');
+      const pHol = document.getElementById('sa-panel-holiday');
+      const pUnl = document.getElementById('sa-panel-unlock');
+      if (pRe) pRe.classList.toggle('hidden', m !== 'reschedule');
+      if (pHol) pHol.classList.toggle('hidden', m !== 'holiday_shift');
+      if (pUnl) pUnl.classList.toggle('hidden', m !== 'toggle_unlock');
+
+      document.getElementById('sa-error').classList.add('hidden');
+      this.updateSessionAdjustPreview();
+    },
+
+    updateSessionAdjustPreview() {
+      const g = this.state.gridData;
+      const previewEl = document.getElementById('sa-preview');
+      if (!g || !previewEl) return;
+
+      const mode = (document.getElementById('sa-mode') || {}).value || 'reschedule';
+      const sno = parseInt((document.getElementById('sa-session-select') || {}).value, 10) || 1;
+      const total = g.totalSessions || 16;
+      const sessions = g.sessions || {};
+      const sObj = sessions[sno] || {};
+
+      previewEl.classList.remove('schedule-preview-box--warn');
+
+      if (mode === 'reschedule') {
+        const newIso = ((document.getElementById('sa-new-date') || {}).value || '').trim();
+        const stRaw = ((document.getElementById('sa-start-time') || {}).value || '').trim();
+        const enRaw = ((document.getElementById('sa-end-time') || {}).value || '').trim();
+        const stP = this.parseFlexibleTime24h(stRaw, false);
+        const enP = this.parseFlexibleTime24h(enRaw, false);
+        const st = stP.ok ? stP.value : '';
+        const en = enP.ok ? enP.value : '';
+        const unlock = !!((document.getElementById('sa-unlock-reschedule') || {}).checked);
+
+        if (!newIso) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = '<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>Vui lòng chọn ngày học mới / ngày học bù.';
+          return;
+        }
+        if ((stRaw && !enRaw) || (!stRaw && enRaw)) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = '<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ (hoặc để trống cả hai).';
+          return;
+        }
+        if ((stRaw && !stP.ok) || (enRaw && !enP.ok)) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = '<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>Giờ học bù chưa đúng định dạng 24h (VD: 17:30, 17h30 hoặc 1730).';
+          return;
+        }
+        if (st && en && en <= st) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>Giờ kết thúc (${this.escapeHtml(en)}) phải sau Giờ bắt đầu (${this.escapeHtml(st)}).`;
+          return;
+        }
+
+        const newDow = this.getIsoWeekday(newIso);
+        const dayName = this.formatWeekdayVn(newDow, false);
+        const dateVn = this.formatIsoToVnDate(newIso);
+        const dur = st && en ? this.calcTimeRangeDurationHours(st, en) : 0;
+        const timeTxt = st && en ? ` • Khung giờ: <strong>${this.escapeHtml(st)}–${this.escapeHtml(en)}</strong>${dur ? ` (${dur} giờ)` : ''}` : '';
+
+        // Kiểm tra trùng ngày với buổi khác (chỉ cảnh báo nhẹ, vẫn cho phép nếu học 2 ca/ngày)
+        const sameDayOther = [];
+        for (let i = 1; i <= total; i++) {
+          if (i !== sno && sessions[i] && sessions[i].isoDate === newIso) {
+            sameDayOther.push(`Buổi ${i}`);
+          }
+        }
+        const todayIso = this.getServerToday().iso;
+        const openNote =
+          newIso === todayIso
+            ? 'Ngày bù trùng hôm nay → sổ điểm danh sẽ mở ngay cho giáo viên.'
+            : unlock
+              ? 'Đang bật mở khóa → giáo viên và Admin có thể điểm danh buổi này ngay lập tức.'
+              : `Đến đúng ngày ${dateVn}, sổ điểm danh sẽ tự mở cho giáo viên.`;
+
+        const warnHtml = sameDayOther.length
+          ? `<div style="margin-top: 4px; font-size: 12px; color: #b45309;"><i class="bi bi-info-circle-fill"></i> Lưu ý: Ngày ${dateVn} đã có ${sameDayOther.join(', ')} (vẫn lưu được nếu lớp học 2 ca trong ngày).</div>`
+          : '';
+
+        if (sameDayOther.length) previewEl.classList.add('schedule-preview-box--warn');
+        previewEl.innerHTML =
+          `<i class="bi bi-calendar2-check-fill" style="margin-right: 4px;"></i>` +
+          `Buổi <strong>${sno}</strong> sẽ chuyển sang <strong>${this.escapeHtml(dayName)}, ${dateVn}</strong>${timeTxt}.` +
+          `<div style="margin-top: 3px; font-size: 12px;">${this.escapeHtml(openNote)}</div>` +
+          warnHtml;
+      } else if (mode === 'holiday_shift') {
+        const shiftCount = Math.max(1, Math.min(10, parseInt((document.getElementById('sa-shift-count') || {}).value, 10) || 1));
+        const students = g.students || [];
+        let firstMarked = 0;
+        for (let s = sno; s <= total; s++) {
+          if (students.some((st) => st.marks && st.marks[s])) {
+            firstMarked = s;
+            break;
+          }
+        }
+        if (firstMarked > 0) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML =
+            `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>` +
+            `Buổi <strong>${firstMarked}</strong> đã có dữ liệu điểm danh nên không thể đẩy lùi hàng loạt từ Buổi ${sno}. Hãy dùng mục <strong>Đổi ngày / Học bù</strong> cho từng buổi riêng lẻ.`;
+          return;
+        }
+
+        const weekdays = this.parseScheduleWeekdays((g.classInfo && g.classInfo.Schedule) || '');
+        const baseIso = sObj.isoDate || '';
+        const countToAssign = total - sno + 1;
+        const shifted = this.generateNextScheduledDates(baseIso, weekdays, countToAssign, shiftCount - 1);
+        if (!baseIso || shifted.length < countToAssign) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = '<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>Không thể tính lịch đẩy lùi cho lớp này.';
+          return;
+        }
+
+        const firstNew = shifted[0];
+        const lastNew = shifted[shifted.length - 1];
+        const baseDow = this.formatWeekdayVn(this.getIsoWeekday(baseIso), true);
+        const firstNewDow = this.formatWeekdayVn(this.getIsoWeekday(firstNew), true);
+        const lastNewDow = this.formatWeekdayVn(this.getIsoWeekday(lastNew), true);
+
+        previewEl.innerHTML =
+          `<i class="bi bi-calendar2-plus-fill" style="margin-right: 4px;"></i>` +
+          `Báo nghỉ <strong>${shiftCount} buổi</strong> từ <strong>${baseDow} ${this.formatIsoToVnDate(baseIso)}</strong>: ` +
+          `Buổi <strong>${sno}</strong> dời sang <strong>${firstNewDow} ${this.formatIsoToVnDate(firstNew)}</strong>` +
+          (sno < total
+            ? ` → Buổi <strong>${total}</strong> kết thúc <strong>${lastNewDow} ${this.formatIsoToVnDate(lastNew)}</strong>`
+            : '') +
+          ` (giữ nguyên chuẩn <strong>${total} buổi</strong>).`;
+      } else {
+        const allowUnlock = !!((document.getElementById('sa-unlock-toggle') || {}).checked);
+        const curDateVn = sObj.isoDate ? this.formatIsoToVnDate(sObj.isoDate) : sObj.date || '—';
+        if (allowUnlock) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML =
+            `<i class="bi bi-unlock-fill" style="margin-right: 4px;"></i>` +
+            `Buổi <strong>${sno} (${curDateVn})</strong> sẽ được <strong>MỞ KHÓA</strong> — cả Admin và Giáo viên phụ trách có thể điểm danh ngay bây giờ (bạn có thể khóa lại bất cứ lúc nào).`;
+        } else {
+          previewEl.innerHTML =
+            `<i class="bi bi-lock-fill" style="margin-right: 4px;"></i>` +
+            `Buổi <strong>${sno} (${curDateVn})</strong> sẽ trở về quy tắc khóa mặc định (chỉ mở điểm danh đúng ngày ${curDateVn}).`;
+        }
+      }
+    },
+
+    async handleSaveSessionAdjust(event) {
+      event.preventDefault();
+      const classId = this.state.selectedClassId;
+      if (!classId) return;
+
+      if (this.state.attendanceDirty) {
+        if (!confirm('Bạn đang có thay đổi điểm danh chưa lưu. Bỏ qua thay đổi chưa lưu để cập nhật lịch buổi học?')) {
+          return;
+        }
+      }
+
+      const mode = (document.getElementById('sa-mode') || {}).value || 'reschedule';
+      const sno = parseInt((document.getElementById('sa-session-select') || {}).value, 10) || 1;
+      const errBox = document.getElementById('sa-error');
+      const errTxt = document.getElementById('sa-error-text');
+      const btn = document.getElementById('sa-submit-btn');
+      errBox.classList.add('hidden');
+
+      const payload = { classId: classId, sessionNo: sno, action: mode };
+
+      if (mode === 'reschedule') {
+        const newIso = ((document.getElementById('sa-new-date') || {}).value || '').trim();
+        const stRaw = ((document.getElementById('sa-start-time') || {}).value || '').trim();
+        const enRaw = ((document.getElementById('sa-end-time') || {}).value || '').trim();
+        const stP = this.parseFlexibleTime24h(stRaw, false);
+        const enP = this.parseFlexibleTime24h(enRaw, false);
+        const st = stP.ok ? stP.value : '';
+        const en = enP.ok ? enP.value : '';
+        if (!newIso) {
+          errTxt.textContent = 'Vui lòng chọn ngày học mới / ngày học bù.';
+          errBox.classList.remove('hidden');
+          return;
+        }
+        if ((stRaw && !enRaw) || (!stRaw && enRaw)) {
+          errTxt.textContent = 'Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ (hoặc để trống cả hai).';
+          errBox.classList.remove('hidden');
+          return;
+        }
+        if ((stRaw && !stP.ok) || (enRaw && !enP.ok)) {
+          errTxt.textContent = 'Giờ học bù chưa đúng định dạng 24h (VD: 17:30, 17h30 hoặc 1730).';
+          errBox.classList.remove('hidden');
+          return;
+        }
+        if (st && en && en <= st) {
+          errTxt.textContent = `Giờ kết thúc (${en}) phải sau Giờ bắt đầu (${st}).`;
+          errBox.classList.remove('hidden');
+          return;
+        }
+        payload.newDateIso = newIso;
+        payload.startTime = st;
+        payload.endTime = en;
+        payload.overrideNote = ((document.getElementById('sa-note-reschedule') || {}).value || '').trim();
+        payload.allowUnlock = !!((document.getElementById('sa-unlock-reschedule') || {}).checked);
+      } else if (mode === 'holiday_shift') {
+        payload.shiftCount = Math.max(1, Math.min(10, parseInt((document.getElementById('sa-shift-count') || {}).value, 10) || 1));
+        payload.overrideNote = ((document.getElementById('sa-note-holiday') || {}).value || '').trim();
+      } else if (mode === 'toggle_unlock') {
+        payload.allowUnlock = !!((document.getElementById('sa-unlock-toggle') || {}).checked);
+        payload.overrideNote = ((document.getElementById('sa-note-unlock') || {}).value || '').trim();
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Đang lưu...';
+      try {
+        const res = await Api.call('apiUpdateClassSessionSchedule', this.state.token, payload);
+        if (res && res.ok) {
+          this.closeSessionAdjustModal();
+          this.state.dirtyCells = {};
+          this.state.dirtySessions = {};
+          this.state.dirtyNotes = {};
+          this.setAttendanceDirty(false);
+          delete this.state.gridCache[classId];
+          this.state.loadedAt.classes = 0;
+          this.state.loadedAt.overview = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
+          this.toast((res.data && res.data.message) || 'Đã cập nhật lịch buổi học!', 'success');
+          await this.loadClasses(false, true);
+          this.renderClassPills();
+          await this.loadAttendanceGrid(true);
+          this.syncStateToSnapshot();
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể cập nhật lịch buổi học.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Lưu điều chỉnh';
+      }
+    },
+
+    async handleResetSessionAdjust(resetAll) {
+      const classId = this.state.selectedClassId;
+      if (!classId) return;
+      const sno = parseInt((document.getElementById('sa-session-select') || {}).value, 10) || 1;
+      const confirmMsg = resetAll
+        ? 'Khôi phục TOÀN BỘ các buổi học của lớp này về lịch tự động ban đầu (xóa mọi ngày đổi/học bù và mở khóa)?'
+        : `Khôi phục Buổi ${sno} về ngày gốc ban đầu theo lịch cố định của lớp?`;
+      if (!confirm(confirmMsg)) return;
+
+      const errBox = document.getElementById('sa-error');
+      const errTxt = document.getElementById('sa-error-text');
+      const btn = document.getElementById('sa-submit-btn');
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+
+      try {
+        const res = await Api.call('apiUpdateClassSessionSchedule', this.state.token, {
+          classId: classId,
+          sessionNo: sno,
+          action: resetAll ? 'reset_all' : 'reset_session',
+        });
+        if (res && res.ok) {
+          this.closeSessionAdjustModal();
+          this.state.dirtyCells = {};
+          this.state.dirtySessions = {};
+          this.state.dirtyNotes = {};
+          this.setAttendanceDirty(false);
+          delete this.state.gridCache[classId];
+          this.state.loadedAt.classes = 0;
+          this.state.loadedAt.overview = 0;
+          this.state.loadedAt.teachingStats = 0;
+          this.state.teachingStatsKey = '';
+          this.toast((res.data && res.data.message) || 'Đã khôi phục lịch gốc!', 'success');
+          await this.loadClasses(false, true);
+          this.renderClassPills();
+          await this.loadAttendanceGrid(true);
+          this.syncStateToSnapshot();
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể khôi phục lịch gốc.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
       }
     },
 
@@ -3408,9 +4123,13 @@
                 <button type="button" class="btn-hk-outline btn-sm" onclick="App.toggleClassStatus('${this.escapeHtml(c.ClassID)}')">
                   <i class="bi ${isActive ? 'bi-archive' : 'bi-arrow-counterclockwise'}"></i> ${isActive ? 'Đóng' : 'Mở lại'}
                 </button>
-                <button type="button" class="btn-soft-danger btn-sm" title="Xóa hẳn lớp học (chỉ Quản trị viên)" onclick="App.deleteClass('${this.escapeHtml(c.ClassID)}')">
+                ${
+                  this.isPrimaryAdmin()
+                    ? `<button type="button" class="btn-soft-danger btn-sm" title="Xóa hẳn lớp học (chỉ Quản trị viên chính)" onclick="App.deleteClass('${this.escapeHtml(c.ClassID)}')">
                   <i class="bi bi-trash"></i> Xóa
                 </button>`
+                    : ''
+                }`
                   : ''
               }
             </td>
@@ -3654,8 +4373,8 @@
     },
 
     async deleteClass(classId) {
-      if (!this.state.user || this.state.user.Role !== 'ADMIN') {
-        this.toast('Chỉ Quản trị viên mới có quyền xóa lớp học.', 'danger');
+      if (!this.isPrimaryAdmin()) {
+        this.toast('Chỉ tài khoản Quản trị viên chính (email chính) mới có quyền xóa lớp học.', 'danger');
         return;
       }
       const cls = (this.state.classes || []).find((c) => String(c.ClassID) === String(classId));
@@ -4161,6 +4880,7 @@
       }
 
       const myId = this.state.user ? String(this.state.user.UserID) : '';
+      const viewerIsPrimary = this.isPrimaryAdmin();
       const monthVal = ((document.getElementById('user-month-filter') || {}).value || '').trim();
       const monthLabel = monthVal ? ` (T${monthVal.split('-')[1]}/${monthVal.split('-')[0]})` : '';
 
@@ -4170,6 +4890,8 @@
           const st = String(u.Status || 'ACTIVE').toUpperCase();
           const isActive = st === 'ACTIVE';
           const isAdmin = u.Role === 'ADMIN';
+          const targetIsPrimary = this.isPrimaryAdmin(u);
+          const lockedPrimaryForSubAdmin = targetIsPrimary && !viewerIsPrimary;
           const stBadgeCls =
             st === 'ACTIVE' ? 'badge-hk--success' : st === 'ON_LEAVE' ? 'badge-hk--warning' : 'badge-hk--danger';
           const stLabel =
@@ -4218,7 +4940,9 @@
                 </div>
                 <div class="hk-table__meta">${
                   isAdmin
-                    ? 'Toàn quyền tất cả lớp'
+                    ? targetIsPrimary
+                      ? 'Toàn quyền tất cả lớp'
+                      : 'Toàn quyền (không được xóa lớp)'
                     : classListTitle
                       ? this.escapeHtml(classListTitle)
                       : '<span class="badge-hk badge-hk--warning" style="font-size: 11px; padding: 1px 7px;">Chưa phân quyền lớp</span>'
@@ -4226,7 +4950,7 @@
               </td>
               <td>
                 <span class="badge-hk ${isAdmin ? 'badge-hk--brand' : 'badge-hk--info'}">
-                  ${isAdmin ? 'Quản trị viên' : 'Giáo viên'}
+                  ${targetIsPrimary ? 'Quản trị chính' : isAdmin ? 'Quản trị viên' : 'Giáo viên'}
                 </span>
               </td>
               <td>
@@ -4235,16 +4959,26 @@
                 </span>
               </td>
               <td class="no-print" style="text-align: right; white-space: nowrap;">
-                <button type="button" class="btn-hk-outline btn-sm" onclick="App.openUserModal('${this.escapeHtml(u.UserID)}')">
+                <button
+                  type="button"
+                  class="btn-hk-outline btn-sm"
+                  ${lockedPrimaryForSubAdmin ? 'disabled title="Chỉ Quản trị viên chính mới sửa được tài khoản này"' : ''}
+                  onclick="App.openUserModal('${this.escapeHtml(u.UserID)}')"
+                >
                   <i class="bi bi-pencil"></i> Sửa
                 </button>
-                <button type="button" class="btn-hk-outline btn-sm" onclick="App.openResetPasswordModal('${this.escapeHtml(u.UserID)}')">
+                <button
+                  type="button"
+                  class="btn-hk-outline btn-sm"
+                  ${lockedPrimaryForSubAdmin ? 'disabled title="Chỉ Quản trị viên chính mới đổi được mật khẩu tài khoản này"' : ''}
+                  onclick="App.openResetPasswordModal('${this.escapeHtml(u.UserID)}')"
+                >
                   <i class="bi bi-key"></i> MK
                 </button>
                 <button
                   type="button"
                   class="${isActive ? 'btn-soft-danger' : 'btn-hk-outline'} btn-sm"
-                  ${isMe ? 'disabled title="Không thể tự khóa tài khoản đang đăng nhập"' : ''}
+                  ${isMe ? 'disabled title="Không thể tự khóa tài khoản đang đăng nhập"' : lockedPrimaryForSubAdmin ? 'disabled title="Không thể khóa tài khoản Quản trị viên chính"' : ''}
                   onclick="App.toggleUserStatus('${this.escapeHtml(u.UserID)}')"
                 >
                   <i class="bi ${isActive ? 'bi-lock' : 'bi-unlock'}"></i> ${isActive ? 'Khóa' : 'Mở'}
@@ -4252,7 +4986,7 @@
                 <button
                   type="button"
                   class="btn-soft-danger btn-sm hk-btn-icon-only"
-                  ${isMe ? 'disabled title="Không thể tự xóa tài khoản của bạn"' : 'title="Xóa nhân viên"'}
+                  ${isMe ? 'disabled title="Không thể tự xóa tài khoản của bạn"' : targetIsPrimary ? 'disabled title="Không thể xóa tài khoản Quản trị viên chính"' : 'title="Xóa nhân viên"'}
                   onclick="App.deleteUser('${this.escapeHtml(u.UserID)}', '${this.escapeHtml(u.FullName)}')"
                 >
                   <i class="bi bi-trash"></i>

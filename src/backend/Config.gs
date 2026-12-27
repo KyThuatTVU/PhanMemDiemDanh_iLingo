@@ -71,6 +71,10 @@ const APP_CONFIG = {
       'TeacherID',
       'TimeSlot',
       'DurationHours',
+      'CustomDateIso',
+      'CustomTimeSlot',
+      'OverrideNote',
+      'AllowUnlock',
     ],
     STUDENT_COURSE_NOTES: [
       'NoteKey',
@@ -96,6 +100,8 @@ const APP_CONFIG = {
     ADMIN: 'ADMIN',
     TEACHER: 'TEACHER',
   },
+  PRIMARY_ADMIN_ID: 'USR_ADMIN',
+  PRIMARY_ADMIN_EMAIL: 'ilingotracu@gmail.com',
   ATTENDANCE_STATUS: {
     PRESENT: 'Có mặt',
     LATE: 'Đi trễ',

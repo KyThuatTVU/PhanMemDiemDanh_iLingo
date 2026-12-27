@@ -74,6 +74,7 @@ function apiGetUsers(token, monthFilter) {
       Username: String(u.Username || ''),
       FullName: String(u.FullName || ''),
       Role: role,
+      IsPrimaryAdmin: isPrimaryAdmin_(u),
       Status: normalizeUserStatus_(u.Status),
       Email: email,
       Phone: formatPhoneText_(u.Phone),
@@ -320,6 +321,13 @@ function apiUpdateUser(token, payload) {
     if (!target) {
       return { ok: false, error: 'Không tìm thấy nhân viên cần cập nhật.' };
     }
+    if (isPrimaryAdmin_(target) && !isPrimaryAdmin_(auth.user)) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: 'Không thể chỉnh sửa tài khoản Quản trị viên chính.',
+      };
+    }
 
     if (email) {
       const dupEmail = rows.some(function (u) {
@@ -384,6 +392,13 @@ function apiToggleUserStatus(token, userId) {
     if (!target) {
       return { ok: false, error: 'Không tìm thấy nhân viên.' };
     }
+    if (isPrimaryAdmin_(target) && !isPrimaryAdmin_(auth.user)) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: 'Không thể khóa hoặc thay đổi trạng thái tài khoản Quản trị viên chính.',
+      };
+    }
 
     const current = normalizeUserStatus_(target.Status);
     const nextStatus = current === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
@@ -447,6 +462,13 @@ function apiDeleteUser(token, userId) {
     if (!target) {
       return { ok: false, error: 'Không tìm thấy nhân viên cần xóa.' };
     }
+    if (isPrimaryAdmin_(target)) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: 'Không thể xóa tài khoản Quản trị viên chính.',
+      };
+    }
 
     deleteRowByIndex_(APP_CONFIG.SHEETS.USERS, target._rowIndex);
     return { ok: true, data: { UserID: targetId } };
@@ -477,6 +499,13 @@ function apiResetUserPassword(token, userId, newPassword) {
     });
     if (!target) {
       return { ok: false, error: 'Không tìm thấy nhân viên.' };
+    }
+    if (isPrimaryAdmin_(target) && !isPrimaryAdmin_(auth.user)) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: 'Không thể đặt lại mật khẩu tài khoản Quản trị viên chính.',
+      };
     }
 
     updateCellByRow_(

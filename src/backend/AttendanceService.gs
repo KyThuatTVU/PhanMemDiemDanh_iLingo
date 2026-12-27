@@ -47,6 +47,18 @@ function computeTeachingStats_(viewerUser, monthFilter, teacherFilter, classFilt
     }
   });
 
+  // Bản đồ metadata từng buổi từ CLASS_SESSIONS (gom theo ClassID để hợp nhất lịch điều chỉnh/học bù)
+  const sessionMetaMap = {};
+  const sessionsByClassStats = {};
+  allSessions.forEach(function (r) {
+    const cid = String(r.ClassID || '').trim();
+    const sno = parseInt(r.SessionNo, 10);
+    if (!cid || isNaN(sno) || sno < 1) return;
+    sessionMetaMap[cid + '::S' + sno] = r;
+    if (!sessionsByClassStats[cid]) sessionsByClassStats[cid] = [];
+    sessionsByClassStats[cid].push(r);
+  });
+
   const classById = {};
   const autoSchedByClass = {};
   const allowedClasses = [];
@@ -55,24 +67,11 @@ function computeTeachingStats_(viewerUser, monthFilter, teacherFilter, classFilt
     const cid = String(c.ClassID || '').trim();
     if (!cid) return;
     classById[cid] = c;
-    autoSchedByClass[cid] = generateClassSessionSchedule_(
-      c.OpeningDate,
-      c.Schedule,
-      parseInt(c.TotalSessions, 10) || 16
-    );
+    autoSchedByClass[cid] = resolveClassSessions_(c, sessionsByClassStats[cid] || []);
     if (isAdmin || isClassOwnedByUser_(c, viewerUser)) {
       allowedClasses.push(c);
       allowedClassSet[cid] = true;
     }
-  });
-
-  // Bản đồ metadata từng buổi từ CLASS_SESSIONS
-  const sessionMetaMap = {};
-  allSessions.forEach(function (r) {
-    const cid = String(r.ClassID || '').trim();
-    const sno = parseInt(r.SessionNo, 10);
-    if (!cid || isNaN(sno) || sno < 1) return;
-    sessionMetaMap[cid + '::S' + sno] = r;
   });
 
   // Gom toàn bộ dòng điểm danh hợp lệ theo từng buổi học duy nhất (ClassID + SessionNo hoặc ClassID + Date)
@@ -741,36 +740,14 @@ function buildWorkspaceData_(user) {
     };
   });
 
-  // Dựng sẵn lưới điểm danh cho mọi lớp được phép truy cập (ngày học tự động tính từ OpeningDate + Schedule)
+  // Dựng sẵn lưới điểm danh cho mọi lớp được phép truy cập (hợp nhất lịch tự động + điều chỉnh nghỉ lễ / học bù / mở khóa)
   const grids = {};
   classes.forEach(function (c) {
     const cid = c.ClassID;
     const totalSessions = c.TotalSessions || 16;
-    const autoSched = generateClassSessionSchedule_(c.OpeningDate, c.Schedule, totalSessions);
-    const sessionsPerWeek = autoSched.weekdays.length || c.SessionsPerWeek || 2;
-    const subMap = {};
-    (sessionsByClass[cid] || []).forEach(function (r) {
-      const sno = parseInt(r.SessionNo, 10);
-      if (!isNaN(sno) && sno >= 1 && sno <= totalSessions) {
-        subMap[sno] = String(r.SubstituteTeacher || '').trim();
-      }
-    });
-
-    const sessions = {};
-    for (let s = 1; s <= totalSessions; s++) {
-      const autoItem = autoSched.configured ? autoSched.sessions[s] : null;
-      sessions[s] = {
-        sessionNo: s,
-        date: autoItem ? autoItem.date : '',
-        isoDate: autoItem ? autoItem.isoDate : '',
-        dayLabel: autoItem ? autoItem.dayLabel : '',
-        startTime: autoItem ? autoItem.startTime : '',
-        endTime: autoItem ? autoItem.endTime : '',
-        timeRange: autoItem ? autoItem.timeRange : '',
-        durationHours: autoItem ? autoItem.durationHours : 0,
-        substitute: subMap[s] || '',
-      };
-    }
+    const resolved = resolveClassSessions_(c, sessionsByClass[cid] || []);
+    const sessionsPerWeek = resolved.weekdays.length || c.SessionsPerWeek || 2;
+    const sessions = resolved.sessions;
 
     const cNotes = notesByClass[cid] || {};
     const cMarks = marksByClass[cid] || {};
@@ -789,7 +766,7 @@ function buildWorkspaceData_(user) {
     });
 
     const gridClassInfo = Object.assign({}, c, {
-      OpeningDate: autoSched.configured && autoSched.displayRange ? autoSched.displayRange : c.OpeningDate,
+      OpeningDate: resolved.configured && resolved.displayRange ? resolved.displayRange : c.OpeningDate,
       SessionsPerWeek: sessionsPerWeek,
     });
 
@@ -797,10 +774,11 @@ function buildWorkspaceData_(user) {
       classInfo: gridClassInfo,
       totalSessions: totalSessions,
       sessionsPerWeek: sessionsPerWeek,
-      scheduleConfigured: autoSched.configured,
-      openingStartIso: autoSched.startIso,
-      openingEndIso: autoSched.endIso,
-      scheduleLabel: autoSched.scheduleLabel,
+      scheduleConfigured: resolved.configured,
+      openingStartIso: resolved.startIso,
+      openingEndIso: resolved.endIso,
+      scheduleLabel: resolved.scheduleLabel,
+      hasOverrides: resolved.hasOverrides,
       sessions: sessions,
       students: gridStudents,
     };
@@ -890,6 +868,7 @@ function buildWorkspaceData_(user) {
           Username: String(u.Username || ''),
           FullName: String(u.FullName || ''),
           Role: uRole,
+          IsPrimaryAdmin: isPrimaryAdmin_(u),
           Status: normalizeUserStatus_(u.Status),
           Email: email,
           Phone: phone,
@@ -1036,24 +1015,24 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
     return { ok: false, error: 'Lớp học này đã đóng sổ — không thể điểm danh thêm.' };
   }
 
-  const batchAuto = generateClassSessionSchedule_(
-    batchCls.OpeningDate,
-    batchCls.Schedule,
-    parseInt(batchCls.TotalSessions, 10) || 16
-  );
-  if (!batchAuto.configured) {
+  const batchSessionRows = readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS).filter(function (r) {
+    return String(r.ClassID) === String(classId);
+  });
+  const batchResolved = resolveClassSessions_(batchCls, batchSessionRows);
+  if (!batchResolved.configured) {
     return { ok: false, error: 'Lớp học chưa có Ngày khai giảng và lịch học — chưa thể điểm danh.' };
   }
   let matchedSessionNo = 0;
-  Object.keys(batchAuto.sessions).forEach(function (k) {
-    if (batchAuto.sessions[k] && batchAuto.sessions[k].isoDate === todayIsoCheck) {
+  Object.keys(batchResolved.sessions).forEach(function (k) {
+    const it = batchResolved.sessions[k];
+    if (it && (it.isoDate === todayIsoCheck || it.allowUnlock) && !matchedSessionNo) {
       matchedSessionNo = parseInt(k, 10);
     }
   });
   if (!matchedSessionNo) {
     return {
       ok: false,
-      error: 'Hôm nay không trùng buổi học nào trong lịch của lớp (' + batchAuto.scheduleLabel + '). Không thể điểm danh.',
+      error: 'Hôm nay không trùng buổi học nào trong lịch của lớp (' + batchResolved.scheduleLabel + '). Không thể điểm danh.',
     };
   }
 
@@ -1108,7 +1087,7 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
 
     // Tự động ghi nhận buổi dạy cho giáo viên phụ trách lớp khi hoàn tất điểm danh
     if (matchedSessionNo > 0) {
-      const autoItem = batchAuto.sessions[matchedSessionNo] || {};
+      const effItem = batchResolved.sessions[matchedSessionNo] || {};
       const classTeacherId = String(batchCls.TeacherID || '').trim() || String(auth.user.UserID || '');
       upsertRecordsBatch_(
         APP_CONFIG.SHEETS.CLASS_SESSIONS,
@@ -1120,10 +1099,10 @@ function apiSaveAttendanceBatch(token, classId, dateStr, items) {
             SessionKey: String(classId) + '::S' + matchedSessionNo,
             ClassID: String(classId),
             SessionNo: matchedSessionNo,
-            SessionDate: autoItem.date ? "'" + autoItem.date : '',
+            SessionDate: effItem.date ? "'" + effItem.date : '',
             TeacherID: classTeacherId,
-            TimeSlot: autoItem.timeRange || '',
-            DurationHours: autoItem.durationHours || 0,
+            TimeSlot: effItem.timeRange || '',
+            DurationHours: effItem.durationHours || 0,
             UpdatedBy: auth.user.UserID,
             UpdatedAt: nowStr,
           },
@@ -1173,35 +1152,14 @@ function apiGetAttendanceGrid(token, classId) {
   });
 
   const totalSessions = parseInt(cls.TotalSessions, 10) || 16;
-  const autoSched = generateClassSessionSchedule_(cls.OpeningDate, cls.Schedule, totalSessions);
-  const sessionsPerWeek = autoSched.weekdays.length || parseInt(cls.SessionsPerWeek, 10) || 2;
 
-  // Đọc GV dạy thay từng buổi từ CLASS_SESSIONS; ngày học luôn tự động tính từ OpeningDate + Schedule
+  // Đọc dữ liệu từng buổi từ CLASS_SESSIONS và hợp nhất với lịch tự động (hỗ trợ học bù / nghỉ lễ đẩy lịch / mở khóa)
   const sessionRows = readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS).filter(function (r) {
     return String(r.ClassID) === cid;
   });
-  const subMap = {};
-  sessionRows.forEach(function (r) {
-    const sno = parseInt(r.SessionNo, 10);
-    if (!isNaN(sno) && sno >= 1 && sno <= totalSessions) {
-      subMap[sno] = String(r.SubstituteTeacher || '').trim();
-    }
-  });
-  const sessions = {};
-  for (let s = 1; s <= totalSessions; s++) {
-    const autoItem = autoSched.configured ? autoSched.sessions[s] : null;
-    sessions[s] = {
-      sessionNo: s,
-      date: autoItem ? autoItem.date : '',
-      isoDate: autoItem ? autoItem.isoDate : '',
-      dayLabel: autoItem ? autoItem.dayLabel : '',
-      startTime: autoItem ? autoItem.startTime : '',
-      endTime: autoItem ? autoItem.endTime : '',
-      timeRange: autoItem ? autoItem.timeRange : '',
-      durationHours: autoItem ? autoItem.durationHours : 0,
-      substitute: subMap[s] || '',
-    };
-  }
+  const resolved = resolveClassSessions_(cls, sessionRows);
+  const sessionsPerWeek = resolved.weekdays.length || parseInt(cls.SessionsPerWeek, 10) || 2;
+  const sessions = resolved.sessions;
 
   // Đọc ghi chú theo khóa của từng học viên (cột NOTE)
   const noteRows = readTable_(APP_CONFIG.SHEETS.STUDENT_COURSE_NOTES).filter(function (r) {
@@ -1268,7 +1226,7 @@ function apiGetAttendanceGrid(token, classId) {
         Room: String(cls.Room || '').trim(),
         Status: String(cls.Status || 'ACTIVE').toUpperCase(),
         Course: String(cls.Course || '').trim(),
-        OpeningDate: autoSched.configured && autoSched.displayRange ? autoSched.displayRange : String(cls.OpeningDate || '').trim(),
+        OpeningDate: resolved.configured && resolved.displayRange ? resolved.displayRange : String(cls.OpeningDate || '').trim(),
         CourseBook: String(cls.CourseBook || '').trim(),
         TotalSessions: totalSessions,
         SessionsPerWeek: sessionsPerWeek,
@@ -1277,10 +1235,11 @@ function apiGetAttendanceGrid(token, classId) {
       },
       totalSessions: totalSessions,
       sessionsPerWeek: sessionsPerWeek,
-      scheduleConfigured: autoSched.configured,
-      openingStartIso: autoSched.startIso,
-      openingEndIso: autoSched.endIso,
-      scheduleLabel: autoSched.scheduleLabel,
+      scheduleConfigured: resolved.configured,
+      openingStartIso: resolved.startIso,
+      openingEndIso: resolved.endIso,
+      scheduleLabel: resolved.scheduleLabel,
+      hasOverrides: resolved.hasOverrides,
       sessions: sessions,
       students: students,
     },
@@ -1331,18 +1290,27 @@ function apiSaveAttendanceGrid(token, payload) {
     const isAdmin = String(auth.user.Role || '').toUpperCase() === APP_CONFIG.ROLES.ADMIN;
 
     const totalSessions = parseInt(cls.TotalSessions, 10) || 16;
-    const autoSched = generateClassSessionSchedule_(cls.OpeningDate, cls.Schedule, totalSessions);
+    const existingClassSessionRows = [];
+    const existingClassSessions = {};
+    readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS).forEach(function (r) {
+      if (String(r.ClassID) === cid) {
+        existingClassSessionRows.push(r);
+        const sNum = parseInt(r.SessionNo, 10);
+        if (!isNaN(sNum)) existingClassSessions[sNum] = r;
+      }
+    });
+    const resolved = resolveClassSessions_(cls, existingClassSessionRows);
 
     // Quy tắc bắt buộc:
     // 1. Lớp phải có Ngày khai giảng + Thứ học (tự tính lịch) mới được điểm danh.
-    // 2. CHỈ được điểm danh đúng buổi có ngày học trùng với ngày hiện tại (không điểm danh tiến hoặc lùi).
+    // 2. CHỈ được điểm danh đúng buổi có ngày học hiệu lực trùng ngày hôm nay HOẶC buổi được Admin mở khóa bổ sung (AllowUnlock).
     for (let i = 0; i < cellsInput.length; i++) {
       const c = cellsInput[i];
       const sno = parseInt(c.sessionNo, 10);
       const stVal = String(c.status || '').trim();
       if (isAdmin && stVal === '') continue;
 
-      if (!autoSched.configured) {
+      if (!resolved.configured) {
         return {
           ok: false,
           error:
@@ -1350,9 +1318,10 @@ function apiSaveAttendanceGrid(token, payload) {
         };
       }
 
-      const autoItem = autoSched.sessions[sno] || null;
-      const sIso = autoItem ? autoItem.isoDate : '';
-      if (!sIso || sIso !== todayIso) {
+      const effItem = resolved.sessions[sno] || null;
+      const sIso = effItem ? effItem.isoDate : '';
+      const isUnlocked = !!(effItem && effItem.allowUnlock);
+      if (!isUnlocked && (!sIso || sIso !== todayIso)) {
         if (sIso && sIso < todayIso) {
           return {
             ok: false,
@@ -1363,7 +1332,7 @@ function apiSaveAttendanceGrid(token, payload) {
               formatIsoToVnDate_(sIso) +
               ') đã qua ngày — chỉ được điểm danh ngày hiện hành (' +
               todayDisplay +
-              '), không thể điểm danh lùi.',
+              ') hoặc buổi được Quản trị viên mở khóa bổ sung.',
           };
         }
         if (sIso && sIso > todayIso) {
@@ -1376,12 +1345,12 @@ function apiSaveAttendanceGrid(token, payload) {
               formatIsoToVnDate_(sIso) +
               ') chưa đến ngày học — chỉ được điểm danh ngày hiện hành (' +
               todayDisplay +
-              '), không thể điểm danh trước.',
+              ') hoặc buổi được Quản trị viên mở khóa bổ sung.',
           };
         }
         return {
           ok: false,
-          error: 'Chỉ được điểm danh buổi học trùng ngày hôm nay (' + todayDisplay + ').',
+          error: 'Chỉ được điểm danh buổi học trùng ngày hôm nay (' + todayDisplay + ') hoặc buổi được Admin mở khóa.',
         };
       }
     }
@@ -1396,34 +1365,31 @@ function apiSaveAttendanceGrid(token, payload) {
       }
     });
 
-    // 1. Lưu thông tin GV dạy thay + ghi nhận buổi dạy cho GV phụ trách lớp (ngày & giờ lấy chuẩn từ lịch tự động tính)
+    // 1. Lưu thông tin GV dạy thay + ghi nhận buổi dạy cho GV phụ trách lớp (giữ nguyên cấu hình ngày bù/mở khóa)
     const sessionUpsertMap = {};
-    const existingClassSessions = {};
-    readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS).forEach(function (r) {
-      if (String(r.ClassID) === cid) {
-        const sNum = parseInt(r.SessionNo, 10);
-        if (!isNaN(sNum)) existingClassSessions[sNum] = r;
-      }
-    });
 
     if (sessionsInput.length > 0) {
       sessionsInput.forEach(function (s) {
         const sno = parseInt(s.sessionNo, 10);
         if (isNaN(sno) || sno < 1 || sno > totalSessions) return;
-        const autoItem = autoSched.configured ? autoSched.sessions[sno] : null;
-        if (!isAdmin && (!autoItem || autoItem.isoDate !== todayIso)) return;
+        const effItem = resolved.configured ? resolved.sessions[sno] : null;
+        if (!isAdmin && (!effItem || (effItem.isoDate !== todayIso && !effItem.allowUnlock))) return;
         const prev = existingClassSessions[sno] || {};
         sessionUpsertMap[sno] = {
           SessionKey: cid + '::S' + sno,
           ClassID: cid,
           SessionNo: sno,
-          SessionDate: autoItem ? "'" + autoItem.date : '',
+          SessionDate: effItem ? "'" + effItem.date : '',
           SubstituteTeacher: String(s.substitute || '').trim(),
           UpdatedBy: auth.user.UserID,
           UpdatedAt: nowStr,
           TeacherID: String(prev.TeacherID || '').trim() || classTeacherId,
-          TimeSlot: autoItem ? autoItem.timeRange || '' : '',
-          DurationHours: autoItem ? autoItem.durationHours || 0 : 0,
+          TimeSlot: effItem ? effItem.timeRange || '' : '',
+          DurationHours: effItem ? effItem.durationHours || 0 : 0,
+          CustomDateIso: String(prev.CustomDateIso || '').trim(),
+          CustomTimeSlot: String(prev.CustomTimeSlot || '').trim(),
+          OverrideNote: String(prev.OverrideNote || '').trim(),
+          AllowUnlock: String(prev.AllowUnlock || '').trim(),
         };
       });
     }
@@ -1439,10 +1405,10 @@ function apiSaveAttendanceGrid(token, payload) {
         if (!sid || isNaN(sno) || sno < 1 || sno > totalSessions) return;
         if (!isAdmin && !classStudentIds[sid]) return;
         const stVal = String(c.status || '').trim();
-        const autoItem = autoSched.configured ? autoSched.sessions[sno] : null;
+        const effItem = resolved.configured ? resolved.sessions[sno] : null;
         attRecords.push({
           AttendanceID: generateId_('ATT'),
-          Date: autoItem ? autoItem.isoDate : '',
+          Date: effItem ? effItem.isoDate : '',
           ClassID: cid,
           StudentID: sid,
           Status: stVal,
@@ -1471,20 +1437,24 @@ function apiSaveAttendanceGrid(token, payload) {
       Object.keys(touchedTaughtSessions).forEach(function (snoStr) {
         const sno = parseInt(snoStr, 10);
         recordedSessionNos.push(sno);
-        const autoItem = autoSched.configured ? autoSched.sessions[sno] : null;
+        const effItem = resolved.configured ? resolved.sessions[sno] : null;
         const prev = existingClassSessions[sno] || {};
         if (!sessionUpsertMap[sno]) {
           sessionUpsertMap[sno] = {
             SessionKey: cid + '::S' + sno,
             ClassID: cid,
             SessionNo: sno,
-            SessionDate: autoItem ? "'" + autoItem.date : '',
+            SessionDate: effItem ? "'" + effItem.date : '',
             SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
             UpdatedBy: auth.user.UserID,
             UpdatedAt: nowStr,
             TeacherID: classTeacherId,
-            TimeSlot: autoItem ? autoItem.timeRange || '' : '',
-            DurationHours: autoItem ? autoItem.durationHours || 0 : 0,
+            TimeSlot: effItem ? effItem.timeRange || '' : '',
+            DurationHours: effItem ? effItem.durationHours || 0 : 0,
+            CustomDateIso: String(prev.CustomDateIso || '').trim(),
+            CustomTimeSlot: String(prev.CustomTimeSlot || '').trim(),
+            OverrideNote: String(prev.OverrideNote || '').trim(),
+            AllowUnlock: String(prev.AllowUnlock || '').trim(),
           };
         } else {
           sessionUpsertMap[sno].TeacherID = classTeacherId;
@@ -1602,6 +1572,383 @@ function apiClearAttendanceSession(token, classId, sessionNo) {
         sessionNo: sno,
         deletedSessions: deletedSessions,
         deletedMarks: deletedMarks,
+      },
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Điều chỉnh lịch từng buổi học cho Quản trị viên:
+ * - action = 'reschedule': Đổi ngày / học bù riêng 1 buổi (có thể đổi khung giờ riêng & bật mở khóa điểm danh)
+ * - action = 'holiday_shift': Báo nghỉ lễ / GV nghỉ đột xuất -> đẩy lùi buổi này và toàn bộ buổi sau theo thứ học của lớp (giữ nguyên tổng số buổi)
+ * - action = 'toggle_unlock': Mở khóa / khóa lại quyền điểm danh bổ sung cho 1 buổi (không đổi ngày)
+ * - action = 'reset_session': Khôi phục 1 buổi về ngày gốc theo lịch tự động
+ * - action = 'reset_all': Khôi phục toàn bộ các buổi của lớp về lịch tự động
+ */
+function apiUpdateClassSessionSchedule(token, payload) {
+  const auth = requireAuth_(token, [APP_CONFIG.ROLES.ADMIN]);
+  if (!auth.ok) return auth;
+
+  const cid = String((payload && payload.classId) || '').trim();
+  const action = String((payload && payload.action) || 'reschedule').trim();
+  const sno = parseInt((payload && payload.sessionNo) || 0, 10);
+
+  if (!cid) {
+    return { ok: false, error: 'Thiếu mã lớp học.' };
+  }
+  if (action !== 'reset_all' && (isNaN(sno) || sno < 1)) {
+    return { ok: false, error: 'Thiếu số thứ tự buổi học cần điều chỉnh.' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const classRows = readTable_(APP_CONFIG.SHEETS.CLASSES, true);
+    const cls = classRows.find(function (c) {
+      return String(c.ClassID) === cid;
+    });
+    if (!cls) {
+      return { ok: false, error: 'Không tìm thấy lớp học.' };
+    }
+    if (String(cls.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      return { ok: false, error: 'Lớp học này đã đóng sổ — không thể điều chỉnh lịch buổi học.' };
+    }
+
+    const totalSessions = parseInt(cls.TotalSessions, 10) || 16;
+    if (action !== 'reset_all' && sno > totalSessions) {
+      return { ok: false, error: 'Số buổi không hợp lệ (lớp có ' + totalSessions + ' buổi).' };
+    }
+
+    const existingRows = readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS, true).filter(function (r) {
+      return String(r.ClassID) === cid;
+    });
+    const existingBySno = {};
+    existingRows.forEach(function (r) {
+      const n = parseInt(r.SessionNo, 10);
+      if (!isNaN(n)) existingBySno[n] = r;
+    });
+
+    const autoSched = generateClassSessionSchedule_(cls.OpeningDate, cls.Schedule, totalSessions);
+    if (!autoSched.configured) {
+      return { ok: false, error: 'Lớp học chưa cấu hình Ngày khai giảng và Thứ học.' };
+    }
+    const resolved = resolveClassSessions_(cls, existingRows);
+    const nowStr = Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+
+    const recordsToSave = [];
+    const updatedDateBySno = {};
+    let summaryMessage = 'Đã cập nhật lịch buổi học.';
+
+    if (action === 'reschedule') {
+      const newDateIso = normalizeSessionDateIso_(payload.newDateIso);
+      if (!newDateIso) {
+        return { ok: false, error: 'Vui lòng chọn ngày học mới hợp lệ.' };
+      }
+      const startTime = String(payload.startTime || '').trim();
+      const endTime = String(payload.endTime || '').trim();
+      if ((startTime && !endTime) || (!startTime && endTime)) {
+        return { ok: false, error: 'Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ (hoặc để trống cả hai để giữ giờ mặc định).' };
+      }
+      if (startTime && endTime && endTime <= startTime) {
+        return { ok: false, error: 'Giờ kết thúc (' + endTime + ') phải sau Giờ bắt đầu (' + startTime + ').' };
+      }
+
+      const autoItem = autoSched.sessions[sno] || {};
+      const prev = existingBySno[sno] || {};
+      const effCur = resolved.sessions[sno] || {};
+      const dow = getIsoWeekday_(newDateIso);
+
+      // Xác định khung giờ mặc định cho thứ mới để biết có phải CustomTimeSlot hay không
+      const defaultDaySlot = (autoSched.dayTimes && autoSched.dayTimes[dow]) || {
+        start: autoItem.startTime || effCur.startTime || '',
+        end: autoItem.endTime || effCur.endTime || '',
+      };
+      const defaultRange =
+        defaultDaySlot.start && defaultDaySlot.end
+          ? defaultDaySlot.start + '-' + defaultDaySlot.end
+          : '';
+      const inputRange = startTime && endTime ? startTime + '-' + endTime : '';
+      const customTimeSlot = inputRange && inputRange !== defaultRange ? inputRange : '';
+      const finalRange = inputRange || defaultRange || effCur.timeRange || '';
+      const finalHours = finalRange
+        ? parseTimeSlotRange_(finalRange).durationHours
+        : effCur.durationHours || 0;
+
+      const customDateIso = autoItem.isoDate && newDateIso === autoItem.isoDate ? '' : newDateIso;
+      const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
+      const overrideNote = String(payload.overrideNote || '').trim();
+
+      recordsToSave.push({
+        SessionKey: cid + '::S' + sno,
+        ClassID: cid,
+        SessionNo: sno,
+        SessionDate: "'" + formatIsoToShortDate_(newDateIso),
+        SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+        UpdatedBy: auth.user.UserID,
+        UpdatedAt: nowStr,
+        TeacherID: String(prev.TeacherID || '').trim(),
+        TimeSlot: finalRange,
+        DurationHours: finalHours,
+        CustomDateIso: customDateIso,
+        CustomTimeSlot: customTimeSlot,
+        OverrideNote: overrideNote,
+        AllowUnlock: allowUnlock ? 'TRUE' : '',
+      });
+      updatedDateBySno[sno] = newDateIso;
+      summaryMessage =
+        'Đã đổi Buổi ' +
+        sno +
+        ' sang ' +
+        formatWeekdayVn_(dow, true) +
+        ' ' +
+        formatIsoToVnDate_(newDateIso) +
+        (allowUnlock ? ' (đang mở khóa điểm danh)' : '') +
+        '.';
+    } else if (action === 'holiday_shift') {
+      let shiftCount = parseInt(payload.shiftCount, 10);
+      if (isNaN(shiftCount) || shiftCount < 1) shiftCount = 1;
+      if (shiftCount > 10) shiftCount = 10;
+
+      // Bảo vệ dữ liệu: kiểm tra từ buổi sno trở đi đã có dữ liệu điểm danh chưa
+      const attRows = readTable_(APP_CONFIG.SHEETS.ATTENDANCE, true).filter(function (a) {
+        return String(a.ClassID) === cid && !!String(a.Status || '').trim();
+      });
+      let firstMarkedAfter = 0;
+      attRows.forEach(function (a) {
+        const n = parseInt(a.SessionNo, 10);
+        if (!isNaN(n) && n >= sno && (!firstMarkedAfter || n < firstMarkedAfter)) {
+          firstMarkedAfter = n;
+        }
+      });
+      if (firstMarkedAfter > 0) {
+        return {
+          ok: false,
+          error:
+            'Buổi ' +
+            firstMarkedAfter +
+            ' đã có dữ liệu điểm danh nên không thể đẩy lùi hàng loạt từ Buổi ' +
+            sno +
+            '. Vui lòng đổi ngày riêng từng buổi hoặc xóa dữ liệu nhầm trước.',
+        };
+      }
+
+      const baseItem = resolved.sessions[sno];
+      const baseIso = baseItem ? baseItem.isoDate : '';
+      if (!baseIso) {
+        return { ok: false, error: 'Không xác định được ngày hiện tại của Buổi ' + sno + '.' };
+      }
+
+      const countToAssign = totalSessions - sno + 1;
+      // Bỏ qua ngày baseIso (đã là 1 buổi nghỉ) + thêm (shiftCount - 1) buổi trùng thứ kế tiếp
+      const shiftedDates = generateNextScheduledDates_(
+        baseIso,
+        autoSched.weekdays,
+        countToAssign,
+        shiftCount - 1
+      );
+      if (shiftedDates.length < countToAssign) {
+        return { ok: false, error: 'Không thể tính lịch đẩy lùi cho lớp học này.' };
+      }
+
+      const reasonRaw = String(payload.overrideNote || '').trim();
+      const baseShort = formatIsoToShortDate_(baseIso);
+      const firstNote = reasonRaw || ('Nghỉ ' + baseShort + ' — đẩy lùi lịch');
+      const followNote = reasonRaw
+        ? reasonRaw + ' (đẩy lịch)'
+        : 'Đẩy lịch sau ngày nghỉ ' + baseShort;
+
+      for (let i = 0; i < countToAssign; i++) {
+        const curSno = sno + i;
+        const newIso = shiftedDates[i];
+        const dow = getIsoWeekday_(newIso);
+        const autoItem = autoSched.sessions[curSno] || {};
+        const prev = existingBySno[curSno] || {};
+
+        const daySlot = (autoSched.dayTimes && autoSched.dayTimes[dow]) || {
+          start: autoItem.startTime || '',
+          end: autoItem.endTime || '',
+        };
+        const timeRange =
+          daySlot.start && daySlot.end ? daySlot.start + '-' + daySlot.end : daySlot.start || daySlot.end || '';
+        const durationHours = calcTimeRangeDurationHours_(daySlot.start, daySlot.end);
+        const customDateIso = autoItem.isoDate && newIso === autoItem.isoDate ? '' : newIso;
+
+        recordsToSave.push({
+          SessionKey: cid + '::S' + curSno,
+          ClassID: cid,
+          SessionNo: curSno,
+          SessionDate: "'" + formatIsoToShortDate_(newIso),
+          SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+          UpdatedBy: auth.user.UserID,
+          UpdatedAt: nowStr,
+          TeacherID: String(prev.TeacherID || '').trim(),
+          TimeSlot: timeRange,
+          DurationHours: durationHours,
+          CustomDateIso: customDateIso,
+          CustomTimeSlot: '',
+          OverrideNote: i === 0 ? firstNote : followNote,
+          AllowUnlock: String(prev.AllowUnlock || '').trim(),
+        });
+        updatedDateBySno[curSno] = newIso;
+      }
+
+      const lastNewIso = shiftedDates[shiftedDates.length - 1];
+      summaryMessage =
+        'Đã báo nghỉ ' +
+        shiftCount +
+        ' buổi từ ' +
+        formatIsoToVnDate_(baseIso) +
+        ': Buổi ' +
+        sno +
+        ' dời sang ' +
+        formatIsoToVnDate_(shiftedDates[0]) +
+        ', buổi cuối (' +
+        totalSessions +
+        ') kết thúc ' +
+        formatIsoToVnDate_(lastNewIso) +
+        '.';
+    } else if (action === 'toggle_unlock') {
+      const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
+      const effCur = resolved.sessions[sno] || {};
+      const prev = existingBySno[sno] || {};
+      const noteInput = payload.overrideNote !== undefined ? String(payload.overrideNote || '').trim() : String(prev.OverrideNote || '').trim();
+
+      recordsToSave.push({
+        SessionKey: cid + '::S' + sno,
+        ClassID: cid,
+        SessionNo: sno,
+        SessionDate: effCur.date ? "'" + effCur.date : '',
+        SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+        UpdatedBy: auth.user.UserID,
+        UpdatedAt: nowStr,
+        TeacherID: String(prev.TeacherID || '').trim(),
+        TimeSlot: effCur.timeRange || '',
+        DurationHours: effCur.durationHours || 0,
+        CustomDateIso: String(prev.CustomDateIso || '').trim(),
+        CustomTimeSlot: String(prev.CustomTimeSlot || '').trim(),
+        OverrideNote: noteInput,
+        AllowUnlock: allowUnlock ? 'TRUE' : '',
+      });
+      summaryMessage = allowUnlock
+        ? 'Đã mở khóa điểm danh bổ sung cho Buổi ' + sno + ' (' + (effCur.date || '—') + ').'
+        : 'Đã khóa lại Buổi ' + sno + ' theo quy tắc ngày hiện hành.';
+    } else if (action === 'reset_session') {
+      const autoItem = autoSched.sessions[sno] || {};
+      const prev = existingBySno[sno] || {};
+      recordsToSave.push({
+        SessionKey: cid + '::S' + sno,
+        ClassID: cid,
+        SessionNo: sno,
+        SessionDate: autoItem.date ? "'" + autoItem.date : '',
+        SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+        UpdatedBy: auth.user.UserID,
+        UpdatedAt: nowStr,
+        TeacherID: String(prev.TeacherID || '').trim(),
+        TimeSlot: autoItem.timeRange || '',
+        DurationHours: autoItem.durationHours || 0,
+        CustomDateIso: '',
+        CustomTimeSlot: '',
+        OverrideNote: '',
+        AllowUnlock: '',
+      });
+      if (autoItem.isoDate) updatedDateBySno[sno] = autoItem.isoDate;
+      summaryMessage =
+        'Đã khôi phục Buổi ' +
+        sno +
+        ' về ngày gốc ' +
+        (autoItem.isoDate ? formatIsoToVnDate_(autoItem.isoDate) : '—') +
+        '.';
+    } else if (action === 'reset_all') {
+      for (let s = 1; s <= totalSessions; s++) {
+        const autoItem = autoSched.sessions[s];
+        if (!autoItem) continue;
+        const prev = existingBySno[s] || {};
+        recordsToSave.push({
+          SessionKey: cid + '::S' + s,
+          ClassID: cid,
+          SessionNo: s,
+          SessionDate: "'" + autoItem.date,
+          SubstituteTeacher: String(prev.SubstituteTeacher || '').trim(),
+          UpdatedBy: auth.user.UserID,
+          UpdatedAt: nowStr,
+          TeacherID: String(prev.TeacherID || '').trim(),
+          TimeSlot: autoItem.timeRange || '',
+          DurationHours: autoItem.durationHours || 0,
+          CustomDateIso: '',
+          CustomTimeSlot: '',
+          OverrideNote: '',
+          AllowUnlock: '',
+        });
+        updatedDateBySno[s] = autoItem.isoDate;
+      }
+      summaryMessage = 'Đã khôi phục toàn bộ ' + totalSessions + ' buổi về lịch gốc ban đầu.';
+    } else {
+      return { ok: false, error: 'Thao tác điều chỉnh lịch không hợp lệ.' };
+    }
+
+    if (recordsToSave.length > 0) {
+      upsertRecordsBatch_(
+        APP_CONFIG.SHEETS.CLASS_SESSIONS,
+        function (r) {
+          return String(r.SessionKey || '').trim();
+        },
+        recordsToSave
+      );
+    }
+
+    // Đồng bộ lại cột Date trong ATTENDANCE cho các buổi vừa thay đổi ngày
+    const changedSnos = Object.keys(updatedDateBySno);
+    if (changedSnos.length > 0) {
+      const attUpdates = [];
+      readTable_(APP_CONFIG.SHEETS.ATTENDANCE, true).forEach(function (a) {
+        if (String(a.ClassID) !== cid) return;
+        const n = parseInt(a.SessionNo, 10);
+        const newIso = updatedDateBySno[n];
+        if (newIso && String(a.Date || '') !== newIso) {
+          attUpdates.push({
+            ClassID: cid,
+            StudentID: String(a.StudentID),
+            SessionNo: n,
+            Date: newIso,
+          });
+        }
+      });
+      if (attUpdates.length > 0) {
+        upsertRecordsBatch_(
+          APP_CONFIG.SHEETS.ATTENDANCE,
+          function (r) {
+            const n = parseInt(r.SessionNo, 10);
+            if (!r.ClassID || !r.StudentID || isNaN(n)) return '';
+            return String(r.ClassID) + '::S' + n + '::' + String(r.StudentID);
+          },
+          attUpdates
+        );
+      }
+    }
+
+    // Cập nhật phần Ngày kết thúc trên CLASSES.OpeningDate (giữ nguyên Ngày khai giảng gốc để không làm trôi lịch tự sinh)
+    const freshSessionRows = readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS, true).filter(function (r) {
+      return String(r.ClassID) === cid;
+    });
+    const freshResolved = resolveClassSessions_(cls, freshSessionRows);
+    const stableOpeningRange =
+      freshResolved.autoStartIso && freshResolved.endIso
+        ? formatIsoToVnDate_(freshResolved.autoStartIso) + ' - ' + formatIsoToVnDate_(freshResolved.endIso)
+        : freshResolved.displayRange;
+    if (stableOpeningRange && stableOpeningRange !== String(cls.OpeningDate || '').trim()) {
+      updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, cls._rowIndex, 'OpeningDate', stableOpeningRange);
+    }
+
+    return {
+      ok: true,
+      data: {
+        classId: cid,
+        action: action,
+        message: summaryMessage,
+        openingDate: freshResolved.displayRange,
+        hasOverrides: freshResolved.hasOverrides,
       },
     };
   } finally {
