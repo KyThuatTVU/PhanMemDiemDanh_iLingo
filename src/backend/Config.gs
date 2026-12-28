@@ -51,6 +51,7 @@ const APP_CONFIG = {
       'DirectorName',
       'TeacherMode',
       'DayTeachers',
+      'SheetNote',
     ],
     STUDENTS: ['StudentID', 'FullName', 'DOB', 'ParentPhone', 'ClassID', 'Status', 'Note'],
     ATTENDANCE: [

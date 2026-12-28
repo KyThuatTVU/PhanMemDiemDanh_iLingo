@@ -44,6 +44,7 @@ function apiGetClasses(token) {
       SessionsPerWeek: parseInt(c.SessionsPerWeek, 10) || 2,
       PreparedBy: String(c.PreparedBy || '').trim(),
       DirectorName: String(c.DirectorName || '').trim(),
+      SheetNote: String(c.SheetNote || '').trim(),
       StudentCount: countMap[String(c.ClassID)] || 0,
     };
   });

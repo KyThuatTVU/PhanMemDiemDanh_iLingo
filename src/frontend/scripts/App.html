@@ -45,6 +45,7 @@
       dirtyCells: {},
       dirtySessions: {},
       dirtyNotes: {},
+      dirtyClassNote: false,
       overviewChart: null,
     },
 
@@ -1058,6 +1059,11 @@
 
     setAttendanceDirty(dirty) {
       this.state.attendanceDirty = dirty;
+      if (!dirty) {
+        this.state.dirtyClassNote = false;
+        const saveNoteBtn = document.getElementById('att-save-note-btn');
+        if (saveNoteBtn) saveNoteBtn.classList.add('hidden');
+      }
       const btn = document.getElementById('att-save-btn');
       const txt = document.getElementById('att-save-text');
       if (btn && txt) {
@@ -2669,7 +2675,21 @@
           </div>
         </div>
 
-        <div class="att-single-cards">${cardsHtml}</div>`;
+        <div class="att-single-cards">${cardsHtml}</div>
+        <div class="hk-card" style="padding: 13px 14px;">
+          <label class="att-sheet-note-box__title" for="att-single-class-note" style="margin-bottom: 8px;">
+            <i class="bi bi-journal-text"></i>
+            <span>Ghi chú chung bảng điểm danh</span>
+          </label>
+          <textarea
+            id="att-single-class-note"
+            class="form-control att-sheet-note-input"
+            rows="3"
+            placeholder="Nhập ghi chú chung dưới danh sách điểm danh..."
+            ${isClosed || g.isDelegatedOnly ? 'readonly' : ''}
+            oninput="App.updateClassSheetNote(this.value)"
+          >${this.escapeHtml((g.classInfo && g.classInfo.SheetNote) || '')}</textarea>
+        </div>`;
     },
 
     setSingleStudentStatus(studentIdx, status) {
@@ -2870,6 +2890,25 @@
       document.getElementById('sheet-sign-teacher').textContent = info.TeacherName || '........................';
       document.getElementById('sheet-director').textContent = info.DirectorName || 'HUỲNH VĂN DIỂN';
       document.getElementById('att-sheet-sign').classList.remove('hidden');
+
+      // Đồng bộ mục Ghi chú chung dưới danh sách điểm danh
+      const noteBox = document.getElementById('att-sheet-note-box');
+      const noteInput = document.getElementById('att-class-note');
+      const notePrint = document.getElementById('att-class-note-print');
+      const noteSaveBtn = document.getElementById('att-save-note-btn');
+      const noteVal = String(info.SheetNote || '');
+      const readOnlyNote = this.isCurrentGridClassClosed() || !!g.isDelegatedOnly;
+      if (noteBox) noteBox.classList.remove('hidden');
+      if (noteInput) {
+        noteInput.value = noteVal;
+        noteInput.readOnly = readOnlyNote;
+      }
+      if (notePrint) {
+        notePrint.textContent = noteVal || '—';
+      }
+      if (noteSaveBtn) {
+        noteSaveBtn.classList.toggle('hidden', readOnlyNote || !this.state.dirtyClassNote);
+      }
     },
 
     renderAttendanceGridTable() {
@@ -3331,6 +3370,22 @@
       this.setAttendanceDirty(true);
     },
 
+    updateClassSheetNote(value) {
+      const g = this.state.gridData;
+      if (!g || !g.classInfo || this.isCurrentGridClassClosed() || g.isDelegatedOnly) return;
+      g.classInfo.SheetNote = value;
+      this.state.dirtyClassNote = true;
+      const printEl = document.getElementById('att-class-note-print');
+      if (printEl) printEl.textContent = value || '—';
+      const noteInput = document.getElementById('att-class-note');
+      if (noteInput && noteInput.value !== value) noteInput.value = value;
+      const singleInput = document.getElementById('att-single-class-note');
+      if (singleInput && singleInput.value !== value) singleInput.value = value;
+      const saveNoteBtn = document.getElementById('att-save-note-btn');
+      if (saveNoteBtn) saveNoteBtn.classList.remove('hidden');
+      this.setAttendanceDirty(true);
+    },
+
     async saveAttendanceGrid() {
       const g = this.state.gridData;
       const classId = this.state.selectedClassId;
@@ -3352,8 +3407,9 @@
           note: st ? st.Note || '' : '',
         };
       });
+      const hasClassNote = !!this.state.dirtyClassNote;
 
-      if (sessions.length === 0 && cells.length === 0 && notes.length === 0) {
+      if (sessions.length === 0 && cells.length === 0 && notes.length === 0 && !hasClassNote) {
         this.toast('Chưa có thay đổi mới cần lưu.', 'info');
         return;
       }
@@ -3366,16 +3422,28 @@
       if (mBtn) mBtn.disabled = true;
 
       try {
-        const res = await Api.call('apiSaveAttendanceGrid', this.state.token, {
+        const payload = {
           classId: classId,
           sessions: sessions,
           cells: cells,
           notes: notes,
-        });
+        };
+        if (hasClassNote) {
+          payload.sheetNote = (g.classInfo && g.classInfo.SheetNote) || '';
+        }
+        const res = await Api.call('apiSaveAttendanceGrid', this.state.token, payload);
         if (res && res.ok) {
           this.state.dirtyCells = {};
           this.state.dirtySessions = {};
           this.state.dirtyNotes = {};
+          this.state.dirtyClassNote = false;
+          const saveNoteBtn = document.getElementById('att-save-note-btn');
+          if (saveNoteBtn) saveNoteBtn.classList.add('hidden');
+          // Đồng bộ lại SheetNote trong danh sách lớp cục bộ
+          if (hasClassNote && Array.isArray(this.state.classes)) {
+            const clsLocal = this.state.classes.find((c) => String(c.ClassID) === String(classId));
+            if (clsLocal) clsLocal.SheetNote = (g.classInfo && g.classInfo.SheetNote) || '';
+          }
           this.state.gridCache[classId] = { data: this.state.gridData, ts: Date.now() };
           this.state.loadedAt.overview = 0;
           this.state.loadedAt.users = 0;
@@ -4524,8 +4592,21 @@
         setCell(r, noteCol, st.Note || '', 11, 's');
       });
 
+      // Ghi chú chung dưới danh sách học viên (nếu có)
+      const classSheetNote = String((info && info.SheetNote) || '').trim();
+      let extraNoteRows = 0;
+      if (classSheetNote) {
+        const noteRowIdx = 11 + students.length + 1;
+        rowHeights[noteRowIdx] = 32;
+        setCell(noteRowIdx, 1, 'GHI CHÚ:', 9, 's');
+        addMerge(noteRowIdx, 1, noteRowIdx, 2);
+        setCell(noteRowIdx, 3, classSheetNote, 11, 's');
+        addMerge(noteRowIdx, 3, noteRowIdx, lastCol);
+        extraNoteRows = 2;
+      }
+
       // Khu vực ký tên cuối bảng
-      const baseSignRow = 11 + students.length + 1;
+      const baseSignRow = 11 + students.length + 1 + extraNoteRows;
       const now = new Date();
       const dd = String(now.getDate()).padStart(2, '0');
       const mm = String(now.getMonth() + 1).padStart(2, '0');

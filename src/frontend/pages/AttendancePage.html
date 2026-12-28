@@ -195,6 +195,32 @@
         </div>
       </div>
 
+      <!-- Mục Ghi chú chung dưới danh sách điểm danh -->
+      <div id="att-sheet-note-box" class="att-sheet-note-box hidden">
+        <div class="att-sheet-note-box__head">
+          <label class="att-sheet-note-box__title" for="att-class-note">
+            <i class="bi bi-journal-text"></i>
+            <span>Ghi chú chung bảng điểm danh</span>
+          </label>
+          <button
+            type="button"
+            id="att-save-note-btn"
+            class="btn-hk-outline btn-sm no-print hidden"
+            onclick="App.saveAttendanceGrid()"
+          >
+            <i class="bi bi-check2"></i> Lưu ghi chú
+          </button>
+        </div>
+        <textarea
+          id="att-class-note"
+          class="form-control att-sheet-note-input no-print"
+          rows="3"
+          placeholder="Nhập ghi chú chung dưới danh sách điểm danh (VD: tình hình học tập của lớp, dặn dò bài tập, lưu ý lịch học bù, nhận xét chung...)"
+          oninput="App.updateClassSheetNote(this.value)"
+        ></textarea>
+        <div id="att-class-note-print" class="att-sheet-note-print"></div>
+      </div>
+
       <!-- Chân phiếu ký tên (hiển thị đẹp cả trên màn hình và khi in A4 ngang) -->
       <div id="att-sheet-sign" class="att-sheet-sign hidden">
         <div id="sheet-sign-date" class="att-sheet-sign__date">Trà Cú, ngày ... tháng ... năm ...</div>

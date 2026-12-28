@@ -1214,6 +1214,7 @@ function buildWorkspaceData_(user) {
       SessionsPerWeek: parseInt(c.SessionsPerWeek, 10) || 2,
       PreparedBy: String(c.PreparedBy || '').trim(),
       DirectorName: String(c.DirectorName || '').trim(),
+      SheetNote: String(c.SheetNote || '').trim(),
       StudentCount: activeCountByClass[cid] || 0,
       IsDelegatedOnly: !ownedByMe && delegatedSnos.length > 0,
       DelegatedSessionNos: delegatedSnos,
@@ -1937,6 +1938,7 @@ function apiGetAttendanceGrid(token, classId) {
         SessionsPerWeek: sessionsPerWeek,
         PreparedBy: String(cls.PreparedBy || '').trim(),
         DirectorName: String(cls.DirectorName || '').trim(),
+        SheetNote: String(cls.SheetNote || '').trim(),
         IsDelegatedOnly: isDelegatedOnly,
         DelegatedSessionNos: delegatedSnos,
       },
@@ -2278,6 +2280,16 @@ function apiSaveAttendanceGrid(token, payload) {
           },
           noteRecords
         );
+      }
+    }
+
+    // 3b. Lưu ghi chú chung dưới bảng điểm danh (CLASSES.SheetNote)
+    let savedSheetNote = false;
+    if (payload.sheetNote !== undefined && !isDelegatedOnly) {
+      const nextSheetNote = String(payload.sheetNote || '').trim();
+      if (cls._rowIndex) {
+        updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, cls._rowIndex, 'SheetNote', nextSheetNote);
+        savedSheetNote = true;
       }
     }
 
