@@ -18,6 +18,14 @@
             <span>1 buổi</span>
           </button>
         </div>
+        <button type="button" class="btn-hk-outline att-secondary-btn" onclick="App.openDelegateSessionModal()">
+          <i class="bi bi-person-plus"></i>
+          <span>Nhờ dạy thế</span>
+        </button>
+        <button type="button" class="btn-hk-outline att-secondary-btn" data-roles="ADMIN" onclick="App.openExtendClassModal()">
+          <i class="bi bi-calendar-plus"></i>
+          <span>Gia hạn / Thêm buổi</span>
+        </button>
         <button type="button" class="btn-hk-outline att-secondary-btn" data-roles="ADMIN" onclick="App.openClassMetaModal()">
           <i class="bi bi-sliders"></i>
           <span>Thông tin khóa</span>
@@ -41,6 +49,9 @@
         </button>
       </div>
     </div>
+
+    <!-- Thẻ thông báo các buổi được đồng nghiệp nhờ dạy thế / đã gửi nhờ dạy thế -->
+    <div id="att-delegated-banner" class="att-delegated-banner hidden no-print"></div>
 
     <!-- Thanh chọn lớp + thanh trạng thái hôm nay + thanh chọn nhanh trạng thái -->
     <div class="toolbar-card no-print att-toolbar-card">
@@ -173,6 +184,9 @@
         </div>
       </div>
 
+      <!-- Tóm tắt số buổi thực dạy theo từng GV trong khóa (hiện khi lớp nhiều GV hoặc có dạy thế) -->
+      <div id="att-teacher-summary-bar" class="att-teacher-summary hidden"></div>
+
       <!-- Lưới điểm danh (cuộn ngang mượt, ghim cột STT & Họ tên bên trái) -->
       <div id="att-grid-wrap" class="att-grid-wrap">
         <div class="empty-state">
@@ -278,6 +292,26 @@
           </div>
 
           <div class="span-12">
+            <label class="form-label">Chế độ giáo viên đứng lớp</label>
+            <div class="teacher-mode-switch" role="group" aria-label="Chế độ giáo viên">
+              <label class="teacher-mode-opt">
+                <input type="radio" name="cm-teacher-mode" value="SINGLE" checked onchange="App.handleClassTeacherModeChange('cm')" />
+                <span><i class="bi bi-person-fill"></i> 1 giáo viên cố định</span>
+              </label>
+              <label class="teacher-mode-opt">
+                <input type="radio" name="cm-teacher-mode" value="MULTI" onchange="App.handleClassTeacherModeChange('cm')" />
+                <span><i class="bi bi-people-fill"></i> Nhiều giáo viên (theo từng thứ)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="span-6">
+            <label id="cm-teacher-label" class="form-label" for="cm-teacher">Giáo viên phụ trách</label>
+            <select id="cm-teacher" class="form-select">
+              <option value="">-- Chưa phân công --</option>
+            </select>
+          </div>
+          <div class="span-6">
             <label class="form-label" for="cm-room">Phòng (ROOM)</label>
             <input id="cm-room" class="form-control" type="text" placeholder="Ví dụ: Lingo 2" />
           </div>
@@ -307,7 +341,7 @@
           </div>
           <div class="span-4">
             <label class="form-label" for="cm-total-sessions">Tổng số buổi</label>
-            <input id="cm-total-sessions" class="form-control" type="number" min="1" max="60" value="16" required oninput="App.handleClassSessionsChange('cm')" />
+            <input id="cm-total-sessions" class="form-control" type="number" min="1" max="100" value="16" required oninput="App.handleClassSessionsChange('cm')" />
           </div>
 
           <div class="span-12">
@@ -370,12 +404,16 @@
                 <span>Đổi ngày / Học bù</span>
               </button>
               <button type="button" class="sa-mode-tab" data-mode="holiday_shift" onclick="App.setSessionAdjustMode('holiday_shift')">
-                <i class="bi bi-calendar-plus"></i>
-                <span>Nghỉ lễ / Đẩy lịch</span>
+                <i class="bi bi-calendar-x"></i>
+                <span>Báo nghỉ / Khóa buổi</span>
+              </button>
+              <button type="button" class="sa-mode-tab" data-mode="substitute" onclick="App.setSessionAdjustMode('substitute')">
+                <i class="bi bi-person-check"></i>
+                <span>Dạy thế</span>
               </button>
               <button type="button" class="sa-mode-tab" data-mode="toggle_unlock" onclick="App.setSessionAdjustMode('toggle_unlock')">
                 <i class="bi bi-unlock"></i>
-                <span>Mở / Khóa điểm danh</span>
+                <span>Mở / Khóa ĐD</span>
               </button>
             </div>
             <input id="sa-mode" type="hidden" value="reschedule" />
@@ -431,26 +469,107 @@
           </div>
         </div>
 
-        <!-- Panel 2: Báo nghỉ lễ / GV nghỉ đột xuất -> Đẩy lùi lịch -->
+        <!-- Panel 2: Báo nghỉ / Khóa buổi (Đẩy lùi lịch HOẶC Khóa cột NGHỈ có xác nhận Admin + Bù cuối khóa) -->
         <div id="sa-panel-holiday" class="sa-panel hidden">
           <div class="form-grid">
-            <div class="span-4">
+            <div class="span-12">
+              <label class="form-label">Chọn cách xử lý buổi nghỉ</label>
+              <div class="teacher-mode-switch" role="group">
+                <label class="teacher-mode-opt">
+                  <input type="radio" name="sa-holiday-style" value="cancel_extend" checked onchange="App.handleHolidayStyleChange()" />
+                  <span>Khóa cột NGHỈ (dấu Admin) + Bù cuối khóa</span>
+                </label>
+                <label class="teacher-mode-opt">
+                  <input type="radio" name="sa-holiday-style" value="holiday_shift" onchange="App.handleHolidayStyleChange()" />
+                  <span>Đẩy lùi toàn bộ lịch từ buổi này</span>
+                </label>
+              </div>
+            </div>
+            <div id="sa-shift-count-wrap" class="span-4 hidden">
               <label class="form-label" for="sa-shift-count">Số buổi nghỉ</label>
               <input id="sa-shift-count" class="form-control" type="number" min="1" max="10" value="1" oninput="App.updateSessionAdjustPreview()" />
             </div>
-            <div class="span-8">
-              <label class="form-label" for="sa-note-holiday">Lý do nghỉ</label>
-              <input id="sa-note-holiday" class="form-control" type="text" placeholder="Ví dụ: Nghỉ lễ 30/4, GV có lịch đột xuất..." oninput="App.updateSessionAdjustPreview()" />
+            <div id="sa-cancel-extend-wrap" class="span-12">
+              <label class="sa-check-row">
+                <input id="sa-extend-makeup" type="checkbox" checked onchange="App.updateSessionAdjustPreview()" />
+                <span>Tự động kéo dài thêm 1 buổi bù ở cuối khóa (khuyên dùng)</span>
+              </label>
+            </div>
+            <div class="span-12">
+              <label class="form-label" for="sa-note-holiday">Lý do nghỉ (hiển thị kèm xác nhận Admin)</label>
+              <input id="sa-note-holiday" class="form-control" type="text" placeholder="Ví dụ: Nghỉ lễ 30/4, Mưa bão nghỉ đột xuất, GV xin nghỉ..." oninput="App.updateSessionAdjustPreview()" />
             </div>
             <div class="span-12">
               <div class="sa-help-text">
-                Đẩy lùi buổi đang chọn và toàn bộ các buổi phía sau theo đúng thứ học cố định của lớp — <strong>giữ nguyên tổng số buổi chuẩn</strong> (không tạo cột trống) và tự cập nhật ngày kết thúc khóa.
+                Buổi đã được Admin xác nhận nghỉ sẽ <strong>tắt cảnh báo đỏ</strong> (phân biệt hoàn toàn với GV quên điểm danh) và khóa không cho điểm danh.
+                Muốn khóa nghỉ lễ/Tết cho <strong>nhiều lớp cùng lúc</strong>? <button type="button" class="btn-link-inline" onclick="App.closeSessionAdjustModal(); App.openHolidayLockModal();">Mở Khóa ngày lễ hàng loạt →</button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Panel 3: Mở khóa / Khóa lại điểm danh bổ sung -->
+        <!-- Panel 3: Phân công dạy thế (Admin gán trực tiếp GV trung tâm hoặc GV ngoài/bản ngữ) -->
+        <div id="sa-panel-substitute" class="sa-panel hidden">
+          <div class="form-grid">
+            <div class="span-12">
+              <label class="form-label">Chọn loại giáo viên dạy thế</label>
+              <div class="teacher-mode-switch" role="group">
+                <label class="teacher-mode-opt">
+                  <input type="radio" name="sa-sub-mode" value="INTERNAL" checked onchange="App.handleSubModeChange()" />
+                  <span>GV trong trung tâm (có tài khoản)</span>
+                </label>
+                <label class="teacher-mode-opt">
+                  <input type="radio" name="sa-sub-mode" value="EXTERNAL" onchange="App.handleSubModeChange()" />
+                  <span>GV bản ngữ / GV bên ngoài</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="sa-sub-internal-box" class="span-12">
+              <div class="form-grid">
+                <div class="span-7">
+                  <label class="form-label" for="sa-sub-teacher-id">Chọn giáo viên dạy thế <span style="color: var(--hk-danger);">*</span></label>
+                  <select id="sa-sub-teacher-id" class="form-select" onchange="App.updateSessionAdjustPreview()"></select>
+                </div>
+                <div class="span-5">
+                  <label class="form-label" for="sa-sub-proxy-type">Hình thức</label>
+                  <select id="sa-sub-proxy-type" class="form-select" onchange="App.updateSessionAdjustPreview()">
+                    <option value="SUBSTITUTE">Dạy thế &amp; tính công cho GV này</option>
+                    <option value="MARK_ONLY">Chỉ điểm danh hộ (giữ công GV chính)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div id="sa-sub-external-box" class="span-12 hidden">
+              <div class="form-grid">
+                <div class="span-12">
+                  <label class="form-label" for="sa-sub-external-name">Tên giáo viên bản ngữ / GV ngoài <span style="color: var(--hk-danger);">*</span></label>
+                  <input id="sa-sub-external-name" class="form-control" type="text" placeholder="VD: Mr. John, Ms. Sarah..." oninput="App.updateSessionAdjustPreview()" />
+                </div>
+                <div class="span-12">
+                  <label class="sa-check-row">
+                    <input id="sa-sub-external-credit-main" type="checkbox" onchange="App.updateSessionAdjustPreview()" />
+                    <span>GV chính vẫn đứng trợ giảng buổi này (vẫn cộng buổi dạy cho GV chính)</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="span-12">
+              <label class="form-label" for="sa-sub-note">Lý do dạy thế (tùy chọn)</label>
+              <input id="sa-sub-note" class="form-control" type="text" placeholder="VD: GV chính bận việc gia đình, tiết Speaking với GV bản ngữ..." />
+            </div>
+
+            <div id="sa-sub-clear-wrap" class="span-12 hidden">
+              <button type="button" class="btn-soft-danger btn-sm" onclick="App.handleClearSubstitute()">
+                <i class="bi bi-person-x"></i> Gỡ phân công dạy thế buổi này
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 4: Mở khóa / Khóa lại điểm danh bổ sung -->
         <div id="sa-panel-unlock" class="sa-panel hidden">
           <div class="form-grid">
             <div class="span-12">
@@ -486,6 +605,76 @@
         <div style="display: flex; gap: 8px; margin-left: auto;">
           <button type="button" class="btn-hk-outline" onclick="App.closeSessionAdjustModal()">Hủy</button>
           <button id="sa-submit-btn" type="submit" class="btn-hk">Lưu điều chỉnh</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Hộp thoại Giáo viên chủ động gửi "Nhờ dạy thế / Điểm danh dùm" cho đồng nghiệp -->
+<div id="modal-delegate-session" class="modal-backdrop hidden" onclick="App.handleDelegateBackdropClose(event)">
+  <div class="modal-card" style="max-width: 540px;" role="dialog" aria-modal="true" aria-labelledby="ds-title">
+    <div class="modal-head">
+      <h3 id="ds-title" class="modal-title"><i class="bi bi-person-plus-fill" style="color: var(--hk-brand-700);"></i> Nhờ đồng nghiệp dạy thế / Điểm danh dùm</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeDelegateSessionModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <form id="ds-form" onsubmit="App.handleSubmitDelegateSession(event)">
+      <div class="modal-body" style="max-height: 82vh; overflow-y: auto; padding: 14px 20px;">
+        <div id="ds-error" class="alert-error hidden" role="alert">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span id="ds-error-text"></span>
+        </div>
+
+        <div class="form-grid">
+          <div class="span-12">
+            <label class="form-label" for="ds-session-select">Chọn buổi cần nhờ (hôm nay hoặc sắp tới)</label>
+            <select id="ds-session-select" class="form-select" onchange="App.handleDelegateSessionChange(this.value)"></select>
+          </div>
+
+          <div id="ds-current-box" class="span-12 hidden"></div>
+
+          <div class="span-12">
+            <label class="form-label" for="ds-sub-teacher">Chọn giáo viên được nhờ <span style="color: var(--hk-danger);">*</span></label>
+            <select id="ds-sub-teacher" class="form-select" required></select>
+          </div>
+
+          <div class="span-12">
+            <label class="form-label">Hình thức nhờ</label>
+            <div class="teacher-mode-switch" role="group">
+              <label class="teacher-mode-opt">
+                <input type="radio" name="ds-proxy-type" value="SUBSTITUTE" checked />
+                <span>Dạy thế &amp; điểm danh dùm (chuyển công cho đồng nghiệp)</span>
+              </label>
+              <label class="teacher-mode-opt">
+                <input type="radio" name="ds-proxy-type" value="MARK_ONLY" />
+                <span>Chỉ nhờ điểm danh hộ (tôi vẫn đứng lớp)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="span-12">
+            <label class="form-label" for="ds-note">Lý do gửi nhờ <span style="color: var(--hk-danger);">*</span></label>
+            <input id="ds-note" class="form-control" type="text" placeholder="VD: Em bận việc gia đình đột xuất, đã trao đổi nhờ Cô B dạy thay..." required />
+          </div>
+
+          <div class="span-12">
+            <div class="sa-help-text">
+              Đồng nghiệp được chọn sẽ chỉ thấy đúng buổi học này trên màn hình điểm danh (không xem được các buổi khác). Quản trị viên sẽ nhận thông báo để duyệt tính công minh bạch.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+        <button type="button" id="ds-withdraw-btn" class="btn-soft-danger btn-sm hidden" onclick="App.handleWithdrawDelegateSession()">
+          <i class="bi bi-arrow-counterclockwise"></i> Thu hồi lời nhờ
+        </button>
+        <div style="display: flex; gap: 8px; margin-left: auto;">
+          <button type="button" class="btn-hk-outline" onclick="App.closeDelegateSessionModal()">Hủy</button>
+          <button id="ds-submit-btn" type="submit" class="btn-hk">Gửi nhờ dạy thế</button>
         </div>
       </div>
     </form>

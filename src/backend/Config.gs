@@ -8,6 +8,7 @@ const APP_CONFIG = {
   TIMEZONE: 'Asia/Ho_Chi_Minh',
   SPREADSHEET_ID: '1xTtoyYD9wqEuYNFvdksEGCBBlHNWhd6N0obgENmJ4xc',
   SESSION_TTL_SECONDS: 21600, // 6 giờ (tối đa của CacheService)
+  MAX_CLASS_SESSIONS: 100,
   SHEETS: {
     USERS: 'USERS',
     STUDENTS: 'STUDENTS',
@@ -16,6 +17,7 @@ const APP_CONFIG = {
     CLASS_SESSIONS: 'CLASS_SESSIONS',
     STUDENT_COURSE_NOTES: 'STUDENT_COURSE_NOTES',
     RESET_REQUESTS: 'RESET_REQUESTS',
+    HOLIDAY_LOCKS: 'HOLIDAY_LOCKS',
   },
   HEADERS: {
     USERS: [
@@ -47,6 +49,8 @@ const APP_CONFIG = {
       'SessionsPerWeek',
       'PreparedBy',
       'DirectorName',
+      'TeacherMode',
+      'DayTeachers',
     ],
     STUDENTS: ['StudentID', 'FullName', 'DOB', 'ParentPhone', 'ClassID', 'Status', 'Note'],
     ATTENDANCE: [
@@ -76,6 +80,18 @@ const APP_CONFIG = {
       'OverrideNote',
       'AllowUnlock',
       'SessionStatus',
+      'SubstituteTeacherID',
+      'OriginalTeacherID',
+      'ProxyType',
+      'ProxyStatus',
+      'ProxyNote',
+      'ProxyRequestedBy',
+      'ProxyRequestedAt',
+      'ProxyApprovedBy',
+      'ProxyApprovedAt',
+      'CancelledBy',
+      'CancelledAt',
+      'HolidayLockID',
     ],
     STUDENT_COURSE_NOTES: [
       'NoteKey',
@@ -95,6 +111,22 @@ const APP_CONFIG = {
       'RequestedAt',
       'ResolvedBy',
       'ResolvedAt',
+    ],
+    HOLIDAY_LOCKS: [
+      'LockID',
+      'Title',
+      'StartDate',
+      'EndDate',
+      'Scope',
+      'ClassIDs',
+      'Mode',
+      'Status',
+      'AffectedSummary',
+      'SnapshotJson',
+      'CreatedBy',
+      'CreatedAt',
+      'RevokedBy',
+      'RevokedAt',
     ],
   },
   ROLES: {

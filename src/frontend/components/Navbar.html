@@ -29,9 +29,14 @@
           <i class="bi bi-calendar2-check-fill"></i>
           <span>Điểm danh lớp</span>
         </button>
+        <button class="sidebar__link" data-page="class-summary" data-roles="ADMIN,TEACHER" onclick="App.showPage('class-summary')">
+          <i class="bi bi-kanban-fill"></i>
+          <span style="flex: 1; text-align: left;">Quản lý lớp chung</span>
+          <span id="sidebar-active-classes-badge" class="badge-hk badge-hk--success hidden" style="font-size: 11px; padding: 1px 7px;">0</span>
+        </button>
         <button class="sidebar__link" data-page="classes" data-roles="ADMIN,TEACHER" onclick="App.showPage('classes')">
           <i class="bi bi-easel2-fill"></i>
-          <span>Lớp học</span>
+          <span>Danh sách lớp học</span>
         </button>
         <button class="sidebar__link" data-page="teachers" data-roles="ADMIN" onclick="App.showPage('teachers')">
           <i class="bi bi-person-workspace"></i>
@@ -86,6 +91,10 @@
     <button class="mobile-nav__btn" data-page="attendance" data-roles="ADMIN,TEACHER" onclick="App.showPage('attendance')">
       <i class="bi bi-calendar2-check"></i>
       <span>Điểm danh</span>
+    </button>
+    <button class="mobile-nav__btn" data-page="class-summary" data-roles="ADMIN,TEACHER" onclick="App.showPage('class-summary')">
+      <i class="bi bi-kanban"></i>
+      <span>Lớp chung</span>
     </button>
     <button class="mobile-nav__btn" data-page="classes" data-roles="ADMIN,TEACHER" onclick="App.showPage('classes')">
       <i class="bi bi-easel2"></i>

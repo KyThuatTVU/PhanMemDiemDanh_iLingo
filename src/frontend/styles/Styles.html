@@ -3938,4 +3938,443 @@
       page-break-inside: avoid;
     }
   }
+
+  /* ============================================================================
+   * LỚP NHIỀU GIÁO VIÊN, DẠY THẾ, ĐIỂM DANH DÙM, KHÓA NGÀY NGHỈ & GIA HẠN
+   * ============================================================================ */
+  .teacher-mode-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .teacher-mode-opt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1.5px solid var(--hk-border-strong);
+    background: var(--hk-surface);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--hk-text);
+    transition: all 0.15s;
+  }
+
+  .teacher-mode-opt:has(input:checked) {
+    border-color: var(--hk-brand-700);
+    background: var(--hk-brand-50);
+    color: var(--hk-brand-900);
+  }
+
+  .teacher-mode-opt input {
+    accent-color: var(--hk-brand-700);
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .day-time-row__teacher {
+    min-width: 170px;
+    max-width: 220px;
+    flex: 1 1 170px;
+    font-size: 12.5px;
+    padding: 5px 8px;
+    height: 34px;
+  }
+
+  .att-delegated-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .att-delegated-card {
+    background: linear-gradient(95deg, #fffbeb 0%, #ffffff 100%);
+    border: 1.5px solid #f59e0b;
+    border-left: 5px solid #d97706;
+    border-radius: 13px;
+    padding: 12px 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    box-shadow: var(--hk-shadow-sm);
+  }
+
+  .att-delegated-card--sent {
+    background: linear-gradient(95deg, #f0f9ff 0%, #ffffff 100%);
+    border-color: #7dd3fc;
+    border-left-color: #0284c7;
+  }
+
+  .att-teacher-summary {
+    padding: 9px 16px;
+    background: #f8faf9;
+    border-bottom: 1px solid var(--hk-border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--hk-text-soft);
+  }
+
+  .grid-teacher-row th,
+  .grid-teacher-row td {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--hk-brand-800);
+    background: #f3faf7;
+    padding: 4px 5px !important;
+    white-space: nowrap;
+    max-width: 98px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .grid-teacher-tag--sub {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+
+  .grid-teacher-tag--pending {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: #fff1f2;
+    color: #be123c;
+    border: 1px dashed #fda4af;
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  .proxy-review-card {
+    background: linear-gradient(100deg, #fffbeb 0%, #ffffff 100%);
+    border: 1.5px solid #f59e0b;
+    border-radius: var(--hk-radius);
+    padding: 14px 16px;
+    box-shadow: var(--hk-shadow-sm);
+  }
+
+  .proxy-review-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #ffffff;
+    border: 1px solid #fde68a;
+    margin-top: 8px;
+  }
+
+  .quick-extend-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .hl-classes-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    max-height: 170px;
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: 10px;
+    border: 1px solid var(--hk-border);
+    background: var(--hk-surface-2);
+  }
+
+  .hl-class-opt {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: #ffffff;
+    border: 1px solid var(--hk-border);
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .hl-history-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--hk-border);
+    background: var(--hk-surface);
+    margin-bottom: 8px;
+  }
+
+  @media (max-width: 767.98px) {
+    .teacher-mode-switch,
+    .hl-classes-grid {
+      grid-template-columns: 1fr;
+    }
+    .day-time-row__teacher {
+      max-width: none;
+      width: 100%;
+    }
+  }
+
+  /* ============================================================================
+   * MỤC QUẢN LÝ LỚP CHUNG (XEM TỔNG QUAN & TRẠNG THÁI XANH ĐANG HỌC)
+   * ============================================================================ */
+  .cs-kpi-card--active {
+    border-color: #86efac;
+    background: linear-gradient(135deg, #f0fdf4 0%, #ffffff 70%);
+  }
+
+  .cs-kpi-icon--green {
+    background: #dcfce7;
+    color: #15803d;
+  }
+
+  .cs-filter-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .cs-filter-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1.5px solid var(--hk-border-strong);
+    background: var(--hk-surface);
+    color: var(--hk-text-soft);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .cs-filter-pill strong {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--hk-surface-2);
+    font-size: 11.5px;
+    color: var(--hk-text);
+  }
+
+  .cs-filter-pill.is-active {
+    background: var(--hk-brand-700);
+    border-color: var(--hk-brand-700);
+    color: #ffffff;
+  }
+
+  .cs-filter-pill.is-active strong {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+  }
+
+  .cs-filter-pill--green.is-active {
+    background: #15803d;
+    border-color: #15803d;
+  }
+
+  .cs-filter-pill--red.is-active {
+    background: #dc2626;
+    border-color: #dc2626;
+  }
+
+  .cs-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .cs-dot--green {
+    background: #16a34a;
+    box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.2);
+  }
+
+  .cs-dot--muted {
+    background: #94a3b8;
+  }
+
+  .cs-board-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 14px;
+  }
+
+  .cs-class-card {
+    background: var(--hk-surface);
+    border: 1.5px solid var(--hk-border);
+    border-radius: 15px;
+    box-shadow: var(--hk-shadow-sm);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: transform 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .cs-class-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--hk-shadow-md);
+  }
+
+  .cs-class-card--active {
+    border-color: #86efac;
+    border-top: 4px solid #16a34a;
+  }
+
+  .cs-class-card--closed {
+    border-top: 4px solid #94a3b8;
+    opacity: 0.88;
+  }
+
+  .cs-class-card__head {
+    padding: 13px 15px 10px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .cs-class-card--active .cs-class-card__head {
+    background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 100%);
+  }
+
+  .cs-class-card__title {
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--hk-brand-900);
+    line-height: 1.3;
+  }
+
+  .cs-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .cs-status-pill--active {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #86efac;
+  }
+
+  .cs-status-pill--closed {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+  }
+
+  .cs-class-card__body {
+    padding: 4px 15px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    font-size: 12.5px;
+    color: var(--hk-text-soft);
+  }
+
+  .cs-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .cs-meta-row i {
+    color: var(--hk-brand-700);
+    font-size: 13px;
+  }
+
+  .cs-progress-wrap {
+    margin-top: 2px;
+  }
+
+  .cs-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    margin-bottom: 4px;
+  }
+
+  .cs-progress-track {
+    height: 7px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    overflow: hidden;
+  }
+
+  .cs-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #16a34a 0%, #22c55e 100%);
+    transition: width 0.25s ease;
+  }
+
+  .cs-class-card--closed .cs-progress-fill {
+    background: #94a3b8;
+  }
+
+  .cs-today-strip {
+    padding: 6px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .cs-today-strip--done {
+    background: #dcfce7;
+    color: #166534;
+  }
+
+  .cs-today-strip--missing {
+    background: #fee2e2;
+    color: #b91c1c;
+  }
+
+  .cs-today-strip--idle {
+    background: #f8fafc;
+    color: #475569;
+  }
+
+  .cs-class-card__foot {
+    padding: 10px 15px;
+    background: var(--hk-surface-2);
+    border-top: 1px solid var(--hk-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
 </style>

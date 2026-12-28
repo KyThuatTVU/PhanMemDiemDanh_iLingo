@@ -402,9 +402,148 @@ function parseAllowedClassIds_(raw) {
 }
 
 /**
+ * Phân tích map giáo viên theo từng thứ trong tuần từ chuỗi JSON hoặc object:
+ * Ví dụ: '{"1":"USR_01","3":"USR_02"}' -> { 1: 'USR_01', 3: 'USR_02' }.
+ */
+function parseDayTeachersMap_(raw) {
+  const result = {};
+  if (!raw) return result;
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return result;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_e) {
+      return result;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return result;
+  Object.keys(obj).forEach(function (k) {
+    const dow = parseInt(k, 10);
+    const tid = String(obj[k] || '').trim();
+    if (!isNaN(dow) && dow >= 0 && dow <= 6 && tid) {
+      result[dow] = tid;
+    }
+  });
+  return result;
+}
+
+/**
+ * Chuẩn hóa map giáo viên theo thứ thành chuỗi JSON gọn để lưu vào bảng CLASSES.DayTeachers.
+ */
+function formatDayTeachersJson_(dayTeachersMap, allowedWeekdays) {
+  const map = parseDayTeachersMap_(dayTeachersMap);
+  const filterSet = Array.isArray(allowedWeekdays) && allowedWeekdays.length > 0 ? {} : null;
+  if (filterSet) {
+    allowedWeekdays.forEach(function (d) {
+      filterSet[parseInt(d, 10)] = true;
+    });
+  }
+  const clean = {};
+  const keys = Object.keys(map)
+    .map(function (k) {
+      return parseInt(k, 10);
+    })
+    .filter(function (d) {
+      return !filterSet || !!filterSet[d];
+    })
+    .sort(function (a, b) {
+      return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+    });
+  keys.forEach(function (d) {
+    clean[String(d)] = map[d];
+  });
+  return keys.length > 0 ? JSON.stringify(clean) : '';
+}
+
+function getClassTeacherMode_(cls) {
+  const mode = String((cls && cls.TeacherMode) || '').trim().toUpperCase();
+  if (mode === 'MULTI') return 'MULTI';
+  const dt = parseDayTeachersMap_(cls && cls.DayTeachers);
+  return Object.keys(dt).length > 0 ? 'MULTI' : 'SINGLE';
+}
+
+/**
+ * Trả về toàn bộ danh sách UserID giáo viên được phân công đứng lớp (gồm GV chính và các GV theo thứ).
+ */
+function getClassAssignedTeacherIds_(cls) {
+  if (!cls) return [];
+  const seen = {};
+  const list = [];
+  const add = function (id) {
+    const clean = String(id || '').trim();
+    if (clean && !seen[clean]) {
+      seen[clean] = true;
+      list.push(clean);
+    }
+  };
+  add(cls.TeacherID);
+  if (getClassTeacherMode_(cls) === 'MULTI') {
+    const dt = parseDayTeachersMap_(cls.DayTeachers);
+    Object.keys(dt)
+      .map(function (k) {
+        return parseInt(k, 10);
+      })
+      .sort(function (a, b) {
+        return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+      })
+      .forEach(function (d) {
+        add(dt[d]);
+      });
+  }
+  return list;
+}
+
+/**
+ * Chuỗi hiển thị tên giáo viên của lớp:
+ * - Lớp 1 GV: "Cô Lan"
+ * - Lớp nhiều GV: "Cô Lan (T2, T6) • Thầy Minh (T4)"
+ */
+function getClassTeacherSummaryText_(cls, userNameMap) {
+  const map = userNameMap || {};
+  const nameOf = function (uid) {
+    const clean = String(uid || '').trim();
+    return clean ? map[clean] || clean : '';
+  };
+  if (getClassTeacherMode_(cls) === 'MULTI') {
+    const dt = parseDayTeachersMap_(cls.DayTeachers);
+    const weekdays = parseScheduleWeekdays_(cls.Schedule);
+    const orderedDays = weekdays.length > 0
+      ? weekdays
+      : Object.keys(dt)
+          .map(function (k) {
+            return parseInt(k, 10);
+          })
+          .sort(function (a, b) {
+            return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+          });
+    const daysByTeacher = {};
+    const order = [];
+    orderedDays.forEach(function (d) {
+      const tid = dt[d] || String(cls.TeacherID || '').trim();
+      if (!tid) return;
+      if (!daysByTeacher[tid]) {
+        daysByTeacher[tid] = [];
+        order.push(tid);
+      }
+      daysByTeacher[tid].push(formatWeekdayVn_(d, true));
+    });
+    if (order.length > 0) {
+      return order
+        .map(function (tid) {
+          return nameOf(tid) + ' (' + daysByTeacher[tid].join(', ') + ')';
+        })
+        .join(' • ');
+    }
+  }
+  return nameOf(cls && cls.TeacherID) || 'Chưa phân công';
+}
+
+/**
  * Kiểm tra quyền truy cập lớp học của người dùng:
  * - ADMIN được truy cập toàn bộ lớp.
- * - Giáo viên / Trợ giảng chỉ được truy cập đúng các lớp được phân quyền (AllowedClasses hoặc TeacherID của lớp).
+ * - Giáo viên / Trợ giảng được truy cập các lớp được phân quyền (AllowedClasses, TeacherID chính, hoặc DayTeachers của lớp nhiều GV).
  */
 function isClassOwnedByUser_(cls, user) {
   if (!cls || !user) return false;
@@ -415,12 +554,73 @@ function isClassOwnedByUser_(cls, user) {
   const allowedList = parseAllowedClassIds_(user.AllowedClasses);
   if (cid && allowedList.indexOf(cid) !== -1) return true;
 
-  const tid = String(cls.TeacherID || '').trim().toLowerCase();
-  if (!tid) return false;
-
   const uid = String(user.UserID || '').trim().toLowerCase();
   const uname = String(user.Username || '').trim().toLowerCase();
-  return tid === uid || (!!uname && tid === uname);
+  const assignedIds = getClassAssignedTeacherIds_(cls);
+  for (let i = 0; i < assignedIds.length; i++) {
+    const tid = String(assignedIds[i] || '').trim().toLowerCase();
+    if (tid && (tid === uid || (!!uname && tid === uname))) return true;
+  }
+  return false;
+}
+
+/**
+ * Xây dựng bản đồ các buổi học mà người dùng hiện tại được phân công / gửi nhờ dạy thế hoặc điểm danh hộ:
+ * Trả về { [ClassID]: { [SessionNo]: row } }.
+ */
+function getUserDelegatedSessionsMap_(user, allSessionRows) {
+  const result = {};
+  if (!user) return result;
+  const uid = String(user.UserID || '').trim();
+  if (!uid) return result;
+  const rows = Array.isArray(allSessionRows) ? allSessionRows : readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS);
+  rows.forEach(function (r) {
+    const subId = String(r.SubstituteTeacherID || '').trim();
+    const proxyStatus = String(r.ProxyStatus || '').trim().toUpperCase();
+    if (!subId || subId !== uid) return;
+    if (proxyStatus === 'REJECTED') return;
+    const cid = String(r.ClassID || '').trim();
+    const sno = parseInt(r.SessionNo, 10);
+    if (!cid || isNaN(sno) || sno < 1) return;
+    if (!result[cid]) result[cid] = {};
+    result[cid][sno] = r;
+  });
+  return result;
+}
+
+/**
+ * Lấy tập hợp ngày lễ/nghỉ đang hiệu lực (Status = ACTIVE) áp dụng cho một ClassID cụ thể.
+ * Trả về map { 'yyyy-MM-dd': holidayLockObj }.
+ */
+function getActiveHolidayDateSet_(classId, holidayLockRows) {
+  const result = {};
+  const cid = String(classId || '').trim();
+  const rows = Array.isArray(holidayLockRows) ? holidayLockRows : readTable_(APP_CONFIG.SHEETS.HOLIDAY_LOCKS);
+  rows.forEach(function (lock) {
+    if (String(lock.Status || 'ACTIVE').trim().toUpperCase() !== 'ACTIVE') return;
+    const scope = String(lock.Scope || 'ALL').trim().toUpperCase();
+    if (scope !== 'ALL') {
+      const ids = parseAllowedClassIds_(lock.ClassIDs);
+      if (!cid || ids.indexOf(cid) === -1) return;
+    }
+    const startIso = normalizeSessionDateIso_(lock.StartDate);
+    const endIso = normalizeSessionDateIso_(lock.EndDate) || startIso;
+    if (!startIso || !endIso || endIso < startIso) return;
+    const parts = startIso.split('-');
+    const cursor = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10)));
+    let guard = 0;
+    while (guard < 366) {
+      const y = cursor.getUTCFullYear();
+      const m = ('0' + (cursor.getUTCMonth() + 1)).slice(-2);
+      const d = ('0' + cursor.getUTCDate()).slice(-2);
+      const iso = y + '-' + m + '-' + d;
+      if (iso > endIso) break;
+      result[iso] = lock;
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      guard++;
+    }
+  });
+  return result;
 }
 
 /**
@@ -603,9 +803,9 @@ function parseTimeSlotRange_(slotStr) {
 
 /**
  * Tìm danh sách N ngày tiếp theo khớp thứ học trong tuần (weekdays) bắt đầu SAU ngày afterIso,
- * có thể bỏ qua skipCount buổi trùng thứ đầu tiên (dùng khi báo nghỉ lễ / đẩy lùi lịch hoặc nối thêm buổi).
+ * có thể bỏ qua skipCount buổi trùng thứ đầu tiên và tự động né các ngày lễ nằm trong excludedDateSet.
  */
-function generateNextScheduledDates_(afterIso, weekdays, countNeeded, skipCount) {
+function generateNextScheduledDates_(afterIso, weekdays, countNeeded, skipCount, excludedDateSet) {
   const result = [];
   if (!afterIso || !Array.isArray(weekdays) || weekdays.length === 0 || countNeeded < 1) {
     return result;
@@ -619,17 +819,24 @@ function generateNextScheduledDates_(afterIso, weekdays, countNeeded, skipCount)
 
   let skipped = 0;
   const needSkip = Math.max(0, parseInt(skipCount, 10) || 0);
+  const excl = excludedDateSet && typeof excludedDateSet === 'object' ? excludedDateSet : null;
   let guard = 0;
-  while (result.length < countNeeded && guard < 2000) {
+  while (result.length < countNeeded && guard < 2500) {
     const dow = cursor.getUTCDay();
     if (weekdays.indexOf(dow) !== -1) {
+      const y = cursor.getUTCFullYear();
+      const m = ('0' + (cursor.getUTCMonth() + 1)).slice(-2);
+      const d = ('0' + cursor.getUTCDate()).slice(-2);
+      const iso = y + '-' + m + '-' + d;
+      if (excl && excl[iso]) {
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+        guard++;
+        continue;
+      }
       if (skipped < needSkip) {
         skipped++;
       } else {
-        const y = cursor.getUTCFullYear();
-        const m = ('0' + (cursor.getUTCMonth() + 1)).slice(-2);
-        const d = ('0' + cursor.getUTCDate()).slice(-2);
-        result.push(y + '-' + m + '-' + d);
+        result.push(iso);
       }
     }
     cursor.setUTCDate(cursor.getUTCDate() + 1);
@@ -641,17 +848,28 @@ function generateNextScheduledDates_(afterIso, weekdays, countNeeded, skipCount)
 /**
  * Hợp nhất lịch tự sinh của lớp (CLASSES) với các điều chỉnh riêng từng buổi (CLASS_SESSIONS):
  * - Đổi ngày / học bù (CustomDateIso, CustomTimeSlot)
- * - Nghỉ lễ đẩy lùi lịch (CustomDateIso, OverrideNote)
+ * - Nghỉ lễ đẩy lùi lịch / Khóa buổi nghỉ (SessionStatus = CANCELLED, CancelledBy, HolidayLockID)
+ * - Lớp nhiều giáo viên theo thứ (TeacherMode = MULTI, DayTeachers)
+ * - Phân công dạy thế / Nhờ điểm danh dùm (SubstituteTeacherID, ProxyType, ProxyStatus, ProxyNote)
  * - Admin mở khóa điểm danh bổ sung (AllowUnlock = 'TRUE')
- * Là nguồn chân lý duy nhất cho lưới điểm danh, khóa điểm danh, và thống kê buổi dạy.
+ * Là nguồn chân lý duy nhất cho lưới điểm danh, khóa điểm danh, giám sát GV và thống kê buổi dạy.
  */
-function resolveClassSessions_(cls, classSessionRows) {
+function resolveClassSessions_(cls, classSessionRows, userNameMap) {
   const totalSessions = Math.max(1, parseInt((cls && cls.TotalSessions) || 16, 10) || 16);
   const autoSched = generateClassSessionSchedule_(
     cls ? cls.OpeningDate : '',
     cls ? cls.Schedule : '',
     totalSessions
   );
+  const nameMap = userNameMap || {};
+  const nameOf = function (uid) {
+    const clean = String(uid || '').trim();
+    return clean ? nameMap[clean] || clean : '';
+  };
+
+  const teacherMode = getClassTeacherMode_(cls);
+  const dayTeachersMap = teacherMode === 'MULTI' ? parseDayTeachersMap_(cls && cls.DayTeachers) : {};
+  const defaultClassTeacherId = String((cls && cls.TeacherID) || '').trim();
 
   const metaBySno = {};
   (Array.isArray(classSessionRows) ? classSessionRows : []).forEach(function (r) {
@@ -726,12 +944,38 @@ function resolveClassSessions_(cls, classSessionRows) {
     const allowUnlock = isCancelled ? false : (meta ? String(meta.AllowUnlock || '').trim().toUpperCase() === 'TRUE' : false);
     const overrideNote = meta ? String(meta.OverrideNote || '').trim() : '';
     const substitute = meta ? String(meta.SubstituteTeacher || '').trim() : '';
-    const teacherId = meta ? String(meta.TeacherID || '').trim() : '';
+    const storedTeacherId = meta ? String(meta.TeacherID || '').trim() : '';
+    const substituteTeacherId = meta ? String(meta.SubstituteTeacherID || '').trim() : '';
+    const originalTeacherIdRaw = meta ? String(meta.OriginalTeacherID || '').trim() : '';
+    const proxyType = meta ? String(meta.ProxyType || '').trim().toUpperCase() : '';
+    const proxyStatus = meta ? String(meta.ProxyStatus || '').trim().toUpperCase() : '';
+    const proxyNote = meta ? String(meta.ProxyNote || '').trim() : '';
+    const proxyRequestedBy = meta ? String(meta.ProxyRequestedBy || '').trim() : '';
+    const proxyRequestedAt = meta ? String(meta.ProxyRequestedAt || '').trim() : '';
+    const proxyApprovedBy = meta ? String(meta.ProxyApprovedBy || '').trim() : '';
+    const proxyApprovedAt = meta ? String(meta.ProxyApprovedAt || '').trim() : '';
+    const cancelledBy = meta ? String(meta.CancelledBy || '').trim() : '';
+    const cancelledAt = meta ? String(meta.CancelledAt || '').trim() : '';
+    const holidayLockId = meta ? String(meta.HolidayLockID || '').trim() : '';
+
+    // Giáo viên theo lịch cố định của buổi (ưu tiên DayTeachers[dow] nếu lớp nhiều GV)
+    const dayTeacherId = dow !== -1 && dayTeachersMap[dow] ? dayTeachersMap[dow] : '';
+    const assignedTeacherId = originalTeacherIdRaw || dayTeacherId || defaultClassTeacherId;
+
+    // Giáo viên được phép chấm điểm danh cho buổi này
+    const hasActiveDelegation = !!(substituteTeacherId && proxyStatus !== 'REJECTED');
+    const isActiveSubstitute = hasActiveDelegation && (proxyType === 'SUBSTITUTE' || !proxyType);
+    const isMarkOnlyProxy = hasActiveDelegation && proxyType === 'MARK_ONLY';
+
+    const markerAllowedTeacherId = hasActiveDelegation ? substituteTeacherId : (storedTeacherId || assignedTeacherId);
+    const effectiveTeacherId = isActiveSubstitute
+      ? substituteTeacherId
+      : (storedTeacherId || assignedTeacherId);
 
     if (isCancelled) {
       cancelledCount++;
     }
-    if (isRescheduled || !!customSlotRaw || allowUnlock || isCancelled) {
+    if (isRescheduled || !!customSlotRaw || allowUnlock || isCancelled || hasActiveDelegation) {
       hasOverrides = true;
     }
     if (effectiveIso) {
@@ -752,7 +996,31 @@ function resolveClassSessions_(cls, classSessionRows) {
       timeRange: timeRange,
       durationHours: durationHours,
       substitute: substitute,
-      teacherId: teacherId,
+      teacherId: storedTeacherId,
+      assignedTeacherId: assignedTeacherId,
+      assignedTeacherName: nameOf(assignedTeacherId),
+      effectiveTeacherId: effectiveTeacherId,
+      effectiveTeacherName: nameOf(effectiveTeacherId),
+      markerAllowedTeacherId: markerAllowedTeacherId,
+      substituteTeacherId: substituteTeacherId,
+      substituteTeacherName: nameOf(substituteTeacherId) || substitute,
+      originalTeacherId: originalTeacherIdRaw || assignedTeacherId,
+      originalTeacherName: nameOf(originalTeacherIdRaw || assignedTeacherId),
+      proxyType: proxyType,
+      proxyStatus: proxyStatus,
+      proxyNote: proxyNote,
+      proxyRequestedBy: proxyRequestedBy,
+      proxyRequestedByName: nameOf(proxyRequestedBy),
+      proxyRequestedAt: proxyRequestedAt,
+      proxyApprovedBy: proxyApprovedBy,
+      proxyApprovedByName: nameOf(proxyApprovedBy),
+      proxyApprovedAt: proxyApprovedAt,
+      isActiveSubstitute: isActiveSubstitute,
+      isMarkOnlyProxy: isMarkOnlyProxy,
+      cancelledBy: cancelledBy,
+      cancelledByName: nameOf(cancelledBy),
+      cancelledAt: cancelledAt,
+      holidayLockId: holidayLockId,
       isCustomDate: !!customIso,
       isRescheduled: isRescheduled,
       customTimeSlot: customSlotRaw,
@@ -777,6 +1045,8 @@ function resolveClassSessions_(cls, classSessionRows) {
     displayRange: displayRange,
     weekdays: autoSched.weekdays,
     dayTimes: autoSched.dayTimes,
+    dayTeachers: dayTeachersMap,
+    teacherMode: teacherMode,
     scheduleLabel: autoSched.scheduleLabel,
     sessions: sessions,
     hasOverrides: hasOverrides,
@@ -1215,6 +1485,9 @@ function appendRecord_(sheetName, record) {
  */
 function updateCellByRow_(sheetName, rowIndex, columnName, newValue) {
   const sheet = getSheet_(sheetName);
+  if (APP_CONFIG.HEADERS[sheetName]) {
+    ensureHeaderRow_(sheet, APP_CONFIG.HEADERS[sheetName]);
+  }
   const headers = sheet
     .getRange(1, 1, 1, sheet.getLastColumn())
     .getValues()[0]
@@ -1234,6 +1507,9 @@ function updateCellByRow_(sheetName, rowIndex, columnName, newValue) {
  */
 function updateRowByIndex_(sheetName, rowIndex, updatesObj) {
   const sheet = getSheet_(sheetName);
+  if (APP_CONFIG.HEADERS[sheetName]) {
+    ensureHeaderRow_(sheet, APP_CONFIG.HEADERS[sheetName]);
+  }
   const lastCol = sheet.getLastColumn();
   const headers = sheet
     .getRange(1, 1, 1, lastCol)

@@ -27,13 +27,14 @@ function apiGetUsers(token, monthFilter) {
   const ownerClassIdsByTeacher = {};
   classes.forEach(function (c) {
     const cid = String(c.ClassID || '').trim();
-    const tid = String(c.TeacherID || '').trim();
     if (!cid) return;
     classById[cid] = c;
-    if (tid) {
+    getClassAssignedTeacherIds_(c).forEach(function (tid) {
       if (!ownerClassIdsByTeacher[tid]) ownerClassIdsByTeacher[tid] = [];
-      ownerClassIdsByTeacher[tid].push(cid);
-    }
+      if (ownerClassIdsByTeacher[tid].indexOf(cid) === -1) {
+        ownerClassIdsByTeacher[tid].push(cid);
+      }
+    });
   });
 
   // Dùng chung bộ máy tính thống kê buổi dạy & giờ dạy chuẩn (khớp 100% với trang Thống kê buổi dạy)
@@ -406,7 +407,7 @@ function apiToggleUserStatus(token, userId) {
 
     const activeClasses = readTable_(APP_CONFIG.SHEETS.CLASSES).filter(function (c) {
       return (
-        String(c.TeacherID) === targetId &&
+        getClassAssignedTeacherIds_(c).indexOf(targetId) !== -1 &&
         String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
       );
     }).length;
@@ -441,7 +442,7 @@ function apiDeleteUser(token, userId) {
   try {
     const activeClasses = readTable_(APP_CONFIG.SHEETS.CLASSES).filter(function (c) {
       return (
-        String(c.TeacherID) === targetId &&
+        getClassAssignedTeacherIds_(c).indexOf(targetId) !== -1 &&
         String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
       );
     });

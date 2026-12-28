@@ -9,6 +9,10 @@
       </div>
       <div class="page-header__actions no-print">
         <span id="tm-today-badge" class="badge-hk badge-hk--brand">Hôm nay</span>
+        <button type="button" class="btn-hk-outline" onclick="App.openHolidayLockModal()">
+          <i class="bi bi-calendar-x"></i>
+          <span>Khóa ngày nghỉ / Lễ</span>
+        </button>
         <button type="button" class="btn-hk-outline" onclick="App.loadTeacherMonitoring(true)">
           <i class="bi bi-arrow-clockwise"></i>
           <span>Tải lại</span>
@@ -62,6 +66,9 @@
         </div>
       </div>
     </div>
+
+    <!-- Thẻ duyệt nhanh các buổi nhờ dạy thế / điểm danh hộ chờ Admin xác nhận -->
+    <div id="tm-proxy-review-card" class="proxy-review-card hidden no-print"></div>
 
     <!-- Thanh tìm kiếm & lọc nhanh -->
     <div class="toolbar-card no-print">

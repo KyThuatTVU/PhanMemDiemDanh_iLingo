@@ -1,0 +1,146 @@
+<section id="page-class-summary" class="page">
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-header__title">Quản lý lớp chung</h1>
+        <p class="page-header__sub">
+          Theo dõi tổng quan toàn bộ lớp học, thống kê số lớp <strong>đang học (màu xanh)</strong>, tiến độ buổi dạy và trạng thái hôm nay.
+        </p>
+      </div>
+      <div class="page-header__actions no-print">
+        <div class="att-view-switch" role="group" aria-label="Kiểu xem tổng hợp lớp">
+          <button type="button" id="cs-mode-cards-btn" class="att-view-switch__btn is-active" onclick="App.setClassSummaryViewMode('cards')">
+            <i class="bi bi-grid-fill"></i>
+            <span>Dạng tổng</span>
+          </button>
+          <button type="button" id="cs-mode-table-btn" class="att-view-switch__btn" onclick="App.setClassSummaryViewMode('table')">
+            <i class="bi bi-table"></i>
+            <span>Dạng bảng</span>
+          </button>
+        </div>
+        <button type="button" class="btn-hk-outline" onclick="App.loadClassSummary(true)">
+          <i class="bi bi-arrow-clockwise"></i>
+          <span>Làm mới</span>
+        </button>
+        <button type="button" class="btn-hk-outline" data-roles="ADMIN" onclick="App.openHolidayLockModal()">
+          <i class="bi bi-calendar-x"></i>
+          <span>Khóa ngày nghỉ</span>
+        </button>
+        <button type="button" class="btn-hk" data-roles="ADMIN" onclick="App.openClassFormModal()">
+          <i class="bi bi-plus-circle-fill"></i>
+          <span>Thêm lớp mới</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 4 thẻ KPI thống kê tổng quan lớp học -->
+    <div class="stat-grid">
+      <div class="stat-card cs-kpi-card--active" style="cursor: pointer;" onclick="App.setClassSummaryFilter('ACTIVE')">
+        <div class="stat-card__icon cs-kpi-icon--green">
+          <i class="bi bi-check-circle-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Lớp đang học</div>
+          <div id="cs-kpi-active" class="stat-card__value" style="color: #15803d;">—</div>
+          <div id="cs-kpi-active-hint" class="stat-card__hint">Trạng thái màu xanh</div>
+        </div>
+      </div>
+
+      <div class="stat-card" style="cursor: pointer;" onclick="App.setClassSummaryFilter('CLOSED')">
+        <div class="stat-card__icon stat-card__icon--muted" style="background: #f1f5f9; color: #64748b;">
+          <i class="bi bi-archive-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Lớp đã đóng</div>
+          <div id="cs-kpi-closed" class="stat-card__value">—</div>
+          <div id="cs-kpi-total-hint" class="stat-card__hint">Tổng số lớp: —</div>
+        </div>
+      </div>
+
+      <div class="stat-card" style="cursor: pointer;" onclick="App.setClassSummaryFilter('TODAY')">
+        <div class="stat-card__icon stat-card__icon--info">
+          <i class="bi bi-calendar2-event-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Có lịch học hôm nay</div>
+          <div id="cs-kpi-today" class="stat-card__value">—</div>
+          <div id="cs-kpi-today-hint" class="stat-card__hint">Đang kiểm tra điểm danh</div>
+        </div>
+      </div>
+
+      <div class="stat-card" style="cursor: pointer;" onclick="App.setClassSummaryFilter('ALL')">
+        <div class="stat-card__icon stat-card__icon--brand">
+          <i class="bi bi-people-fill"></i>
+        </div>
+        <div>
+          <div class="stat-card__label">Tổng học viên đang học</div>
+          <div id="cs-kpi-students" class="stat-card__value">—</div>
+          <div id="cs-kpi-progress-hint" class="stat-card__hint">Thuộc các lớp đang mở</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Thanh lọc nhanh trạng thái + tìm kiếm + lọc giáo viên -->
+    <div class="toolbar-card no-print" style="flex-direction: column; align-items: stretch; gap: 10px;">
+      <div class="cs-filter-pills" id="cs-filter-pills" role="group" aria-label="Lọc theo trạng thái lớp">
+        <button type="button" class="cs-filter-pill is-active" data-cs-filter="ALL" onclick="App.setClassSummaryFilter('ALL')">
+          <span>Tất cả</span>
+          <strong id="cs-pill-all">0</strong>
+        </button>
+        <button type="button" class="cs-filter-pill cs-filter-pill--green" data-cs-filter="ACTIVE" onclick="App.setClassSummaryFilter('ACTIVE')">
+          <span class="cs-dot cs-dot--green"></span>
+          <span>Đang học</span>
+          <strong id="cs-pill-active">0</strong>
+        </button>
+        <button type="button" class="cs-filter-pill" data-cs-filter="TODAY" onclick="App.setClassSummaryFilter('TODAY')">
+          <i class="bi bi-calendar-check"></i>
+          <span>Học hôm nay</span>
+          <strong id="cs-pill-today">0</strong>
+        </button>
+        <button type="button" class="cs-filter-pill cs-filter-pill--red" data-cs-filter="TODAY_MISSING" onclick="App.setClassSummaryFilter('TODAY_MISSING')">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span>Chưa ĐD hôm nay</span>
+          <strong id="cs-pill-missing">0</strong>
+        </button>
+        <button type="button" class="cs-filter-pill" data-cs-filter="CLOSED" onclick="App.setClassSummaryFilter('CLOSED')">
+          <span class="cs-dot cs-dot--muted"></span>
+          <span>Đã đóng</span>
+          <strong id="cs-pill-closed">0</strong>
+        </button>
+      </div>
+
+      <div class="toolbar-group">
+        <div class="input-wrap" style="flex: 1; min-width: 210px;">
+          <i class="bi bi-search input-icon"></i>
+          <input
+            id="cs-search"
+            type="text"
+            class="form-control has-icon"
+            placeholder="Tìm theo tên lớp, giáo viên, phòng học, giáo trình..."
+            oninput="App.renderClassSummary()"
+          />
+        </div>
+        <select
+          id="cs-teacher-filter"
+          class="form-select"
+          data-roles="ADMIN"
+          style="width: auto; min-width: 195px;"
+          onchange="App.renderClassSummary()"
+        >
+          <option value="">Tất cả giáo viên</option>
+        </select>
+        <span id="cs-result-badge" class="badge-hk badge-hk--brand">0 lớp</span>
+      </div>
+    </div>
+
+    <!-- Vùng hiển thị tổng quan (Dạng thẻ tổng HOẶC Dạng bảng gọn) -->
+    <div id="cs-board-wrap">
+      <div class="hk-card">
+        <div class="empty-state">
+          <i class="bi bi-hourglass-split"></i>
+          Đang tải thống kê tổng hợp lớp học...
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

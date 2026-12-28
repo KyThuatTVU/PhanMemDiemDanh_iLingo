@@ -12,6 +12,10 @@
           <i class="bi bi-arrow-clockwise"></i>
           <span>Tải lại</span>
         </button>
+        <button type="button" class="btn-hk-outline" data-roles="ADMIN" onclick="App.openHolidayLockModal()">
+          <i class="bi bi-calendar-x"></i>
+          <span>Khóa ngày nghỉ / Lễ</span>
+        </button>
         <button type="button" class="btn-hk" data-roles="ADMIN" onclick="App.openClassFormModal()">
           <i class="bi bi-plus-circle-fill"></i>
           <span>Thêm lớp mới</span>
@@ -105,8 +109,22 @@
             <input id="cf-course" class="form-control" type="text" placeholder="Ví dụ: 1 hoặc 2" />
           </div>
 
+          <div class="span-12">
+            <label class="form-label">Chế độ giáo viên đứng lớp</label>
+            <div class="teacher-mode-switch" role="group" aria-label="Chế độ giáo viên">
+              <label class="teacher-mode-opt">
+                <input type="radio" name="cf-teacher-mode" value="SINGLE" checked onchange="App.handleClassTeacherModeChange('cf')" />
+                <span><i class="bi bi-person-fill"></i> 1 giáo viên cố định</span>
+              </label>
+              <label class="teacher-mode-opt">
+                <input type="radio" name="cf-teacher-mode" value="MULTI" onchange="App.handleClassTeacherModeChange('cf')" />
+                <span><i class="bi bi-people-fill"></i> Nhiều giáo viên (theo từng thứ)</span>
+              </label>
+            </div>
+          </div>
+
           <div class="span-6">
-            <label class="form-label" for="cf-teacher">Giáo viên phụ trách</label>
+            <label id="cf-teacher-label" class="form-label" for="cf-teacher">Giáo viên phụ trách</label>
             <select id="cf-teacher" class="form-select">
               <option value="">-- Chưa phân công --</option>
             </select>
@@ -180,7 +198,7 @@
 
           <div class="span-4">
             <label class="form-label" for="cf-sessions">Tổng số buổi</label>
-            <input id="cf-sessions" class="form-control" type="number" min="1" max="60" value="16" required oninput="App.handleClassSessionsChange('cf')" />
+            <input id="cf-sessions" class="form-control" type="number" min="1" max="100" value="16" required oninput="App.handleClassSessionsChange('cf')" />
           </div>
 
           <div class="span-12">
@@ -249,8 +267,22 @@
             <input id="pc-course" class="form-control" type="text" placeholder="Ví dụ: 3" />
           </div>
 
+          <div class="span-12">
+            <label class="form-label">Chế độ giáo viên đứng lớp</label>
+            <div class="teacher-mode-switch" role="group" aria-label="Chế độ giáo viên lên khóa">
+              <label class="teacher-mode-opt">
+                <input type="radio" name="pc-teacher-mode" value="SINGLE" checked onchange="App.handleClassTeacherModeChange('pc')" />
+                <span><i class="bi bi-person-fill"></i> 1 giáo viên cố định</span>
+              </label>
+              <label class="teacher-mode-opt">
+                <input type="radio" name="pc-teacher-mode" value="MULTI" onchange="App.handleClassTeacherModeChange('pc')" />
+                <span><i class="bi bi-people-fill"></i> Nhiều giáo viên (theo từng thứ)</span>
+              </label>
+            </div>
+          </div>
+
           <div class="span-6">
-            <label class="form-label" for="pc-teacher">Giáo viên phụ trách</label>
+            <label id="pc-teacher-label" class="form-label" for="pc-teacher">Giáo viên phụ trách</label>
             <select id="pc-teacher" class="form-select">
               <option value="">-- Chưa phân công --</option>
             </select>
@@ -324,7 +356,7 @@
 
           <div class="span-4">
             <label class="form-label" for="pc-sessions">Tổng số buổi</label>
-            <input id="pc-sessions" class="form-control" type="number" min="1" max="60" value="16" required oninput="App.handleClassSessionsChange('pc')" />
+            <input id="pc-sessions" class="form-control" type="number" min="1" max="100" value="16" required oninput="App.handleClassSessionsChange('pc')" />
           </div>
 
           <div class="span-12">
@@ -347,5 +379,188 @@
         <button id="pc-submit-btn" type="submit" class="btn-hk">Tạo khóa mới &amp; chuyển lớp</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- Modal Gia hạn khóa học & Thêm buổi dạy (Chỉ Admin) -->
+<div id="modal-extend-class" class="modal-backdrop hidden" onclick="App.handleExtendClassBackdropClose(event)">
+  <div class="modal-card" style="max-width: 580px;" role="dialog" aria-modal="true" aria-labelledby="ec-title">
+    <div class="modal-head">
+      <h3 id="ec-title" class="modal-title">Gia hạn khóa học &amp; Thêm buổi dạy</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeExtendClassModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <form id="ec-form" onsubmit="App.handleSubmitExtendClass(event)">
+      <div class="modal-body" style="max-height: 82vh; overflow-y: auto; padding: 14px 20px;">
+        <div id="ec-error" class="alert-error hidden" role="alert">
+          <i class="bi bi-exclamation-circle-fill"></i>
+          <span id="ec-error-text"></span>
+        </div>
+
+        <input id="ec-classid" type="hidden" />
+        <input id="ec-mode" type="hidden" value="extend" />
+
+        <div id="ec-class-summary" class="sa-info-box" style="margin-bottom: 12px;"></div>
+
+        <div class="sa-mode-tabs" role="tablist" style="margin-bottom: 14px;">
+          <button type="button" class="sa-mode-tab is-active" data-ec-mode="extend" onclick="App.setExtendClassMode('extend')">
+            <i class="bi bi-calendar-plus"></i>
+            <span>Gia hạn nối tiếp theo lịch</span>
+          </button>
+          <button type="button" class="sa-mode-tab" data-ec-mode="single" onclick="App.setExtendClassMode('single')">
+            <i class="bi bi-plus-circle"></i>
+            <span>Thêm 1 buổi lẻ / tăng cường</span>
+          </button>
+        </div>
+
+        <!-- Tab 1: Gia hạn nối tiếp -->
+        <div id="ec-panel-extend">
+          <div class="form-grid">
+            <div class="span-12">
+              <label class="form-label">Chọn nhanh số buổi gia hạn</label>
+              <div class="quick-extend-chips">
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.setExtendAddCount(1)">+1 buổi</button>
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.setExtendAddCount(2)">+2 buổi</button>
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.setExtendAddCount(4)">+4 buổi</button>
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.setExtendAddCount(8)">+8 buổi</button>
+                <button type="button" class="btn-hk-outline btn-sm" onclick="App.setExtendAddCount('month')">+1 tháng</button>
+              </div>
+            </div>
+            <div class="span-5">
+              <label class="form-label" for="ec-add-count">Số buổi thêm <span style="color: var(--hk-danger);">*</span></label>
+              <input id="ec-add-count" class="form-control" type="number" min="1" max="40" value="4" oninput="App.updateExtendClassPreview()" />
+            </div>
+            <div class="span-7">
+              <label class="form-label" for="ec-note-extend">Lý do / Ghi chú gia hạn</label>
+              <input id="ec-note-extend" class="form-control" type="text" placeholder="VD: Gia hạn 4 buổi ôn thi cuối khóa..." />
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Thêm 1 buổi lẻ / tăng cường -->
+        <div id="ec-panel-single" class="hidden">
+          <div class="form-grid">
+            <div class="span-6">
+              <label class="form-label" for="ec-single-date">Ngày dạy bổ sung <span style="color: var(--hk-danger);">*</span></label>
+              <input id="ec-single-date" class="form-control" type="date" onchange="App.updateExtendClassPreview()" />
+            </div>
+            <div class="span-6">
+              <label class="form-label" for="ec-single-teacher">Giáo viên đứng lớp buổi này</label>
+              <select id="ec-single-teacher" class="form-select"></select>
+            </div>
+            <div class="span-6">
+              <label class="form-label" for="ec-single-start">Từ giờ 24h (tùy chọn)</label>
+              <input id="ec-single-start" class="form-control day-time-input" type="text" inputmode="numeric" list="hk-time-presets-24h" placeholder="VD: 17:30" onblur="App.formatFlexibleTimeInput(this); App.updateExtendClassPreview()" />
+            </div>
+            <div class="span-6">
+              <label class="form-label" for="ec-single-end">Đến giờ 24h (tùy chọn)</label>
+              <input id="ec-single-end" class="form-control day-time-input" type="text" inputmode="numeric" list="hk-time-presets-24h" placeholder="VD: 19:00" onblur="App.formatFlexibleTimeInput(this); App.updateExtendClassPreview()" />
+            </div>
+            <div class="span-12">
+              <label class="form-label" for="ec-note-single">Lý do mở buổi tăng cường</label>
+              <input id="ec-note-single" class="form-control" type="text" placeholder="VD: Ôn thi Speaking Chủ nhật, học bù thêm..." />
+            </div>
+            <div class="span-12">
+              <label class="sa-check-row">
+                <input id="ec-single-unlock" type="checkbox" />
+                <span>Mở khóa điểm danh ngay cho buổi mới thêm này</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div id="ec-preview" class="schedule-preview-box" style="margin-top: 12px;"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-hk-outline" onclick="App.closeExtendClassModal()">Hủy</button>
+        <button id="ec-submit-btn" type="submit" class="btn-hk">Xác nhận thêm buổi</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal Khóa ngày nghỉ lễ / Tết / Nghỉ đột xuất hàng loạt (Chỉ Admin) -->
+<div id="modal-holiday-lock" class="modal-backdrop hidden" onclick="App.handleHolidayLockBackdropClose(event)">
+  <div class="modal-card" style="max-width: 720px;" role="dialog" aria-modal="true" aria-labelledby="hl-title">
+    <div class="modal-head">
+      <h3 id="hl-title" class="modal-title"><i class="bi bi-calendar-x-fill" style="color: var(--hk-accent-600);"></i> Khóa ngày nghỉ lễ / Tết &amp; Kéo dài khóa học</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeHolidayLockModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <div class="modal-body" style="max-height: 82vh; overflow-y: auto; padding: 14px 20px;">
+      <div id="hl-error" class="alert-error hidden" role="alert">
+        <i class="bi bi-exclamation-circle-fill"></i>
+        <span id="hl-error-text"></span>
+      </div>
+
+      <form id="hl-form" onsubmit="App.handleApplyHolidayLock(event)">
+        <div class="form-grid">
+          <div class="span-12">
+            <label class="form-label" for="hl-name">Tên kỳ nghỉ / Lý do khóa ngày <span style="color: var(--hk-danger);">*</span></label>
+            <input id="hl-name" class="form-control" type="text" placeholder="VD: Nghỉ Tết Nguyên Đán 2027, Nghỉ lễ 30/4 - 01/5, Mưa bão nghỉ đột xuất..." required />
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="hl-start">Từ ngày <span style="color: var(--hk-danger);">*</span></label>
+            <input id="hl-start" class="form-control" type="date" required onchange="App.syncHolidayEndDate()" />
+          </div>
+          <div class="span-6">
+            <label class="form-label" for="hl-end">Đến ngày <span style="color: var(--hk-danger);">*</span></label>
+            <input id="hl-end" class="form-control" type="date" required onchange="App.clearHolidayPreview()" />
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="hl-scope">Phạm vi áp dụng</label>
+            <select id="hl-scope" class="form-select" onchange="App.handleHolidayScopeChange()">
+              <option value="ALL">Toàn trung tâm (Tất cả lớp đang mở)</option>
+              <option value="SELECTED">Chọn từng lớp cụ thể</option>
+            </select>
+          </div>
+
+          <div class="span-6">
+            <label class="form-label" for="hl-mode">Cách kéo dài khóa học</label>
+            <select id="hl-mode" class="form-select" onchange="App.clearHolidayPreview()">
+              <option value="SHIFT">Đẩy lùi lịch các buổi trùng (gọn bảng, khuyên dùng cho Lễ/Tết)</option>
+              <option value="CANCEL_EXTEND">Khóa cột NGHỈ giữ dấu vết + Nối thêm buổi bù cuối khóa</option>
+            </select>
+          </div>
+
+          <div id="hl-classes-box" class="span-12 hidden">
+            <label class="form-label">Chọn các lớp áp dụng khóa ngày nghỉ</label>
+            <div id="hl-classes-list" class="hl-classes-grid"></div>
+          </div>
+
+          <div class="span-12" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <button type="button" id="hl-preview-btn" class="btn-hk-outline" onclick="App.handlePreviewHolidayLock()">
+              <i class="bi bi-eye"></i> Xem trước các lớp bị ảnh hưởng
+            </button>
+            <button type="submit" id="hl-apply-btn" class="btn-hk">
+              <i class="bi bi-lock-fill"></i> Xác nhận khóa ngày &amp; Kéo dài khóa
+            </button>
+          </div>
+        </div>
+      </form>
+
+      <div id="hl-preview-result" class="hidden" style="margin-top: 14px;"></div>
+
+      <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--hk-border);">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+          <strong style="font-size: 14px; color: var(--hk-brand-900);">Danh sách ngày nghỉ / kỳ lễ đã khóa</strong>
+          <button type="button" class="btn-hk-outline btn-sm" onclick="App.loadHolidayLocks()">
+            <i class="bi bi-arrow-clockwise"></i> Làm mới
+          </button>
+        </div>
+        <div id="hl-history-list"></div>
+      </div>
+    </div>
+
+    <div class="modal-footer">
+      <button type="button" class="btn-hk-outline" onclick="App.closeHolidayLockModal()">Đóng</button>
+    </div>
   </div>
 </div>

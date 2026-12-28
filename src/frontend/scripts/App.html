@@ -26,7 +26,15 @@
       teachingStatsKey: '',
       teacherMonitoring: null,
       selectedMonitorTeacherId: '',
+      teacherDirectory: [],
+      delegatedToMe: [],
+      delegatedByMe: [],
+      holidayLocks: [],
+      holidayPreviewData: null,
+      classSummaryFilter: 'ALL',
+      classSummaryViewMode: 'cards',
       formDayTimes: { cf: {}, pc: {}, cm: {} },
+      formDayTeachers: { cf: {}, pc: {}, cm: {} },
       loadedAt: { overview: 0, classes: 0, students: 0, users: 0, teachingStats: 0, teachers: 0 },
       serverTodayIso: '',
       serverTodayShort: '',
@@ -70,6 +78,13 @@
       const parts = String(name || 'U').trim().split(/\s+/);
       if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
       return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    },
+
+    formatCourseLabel(course) {
+      const txt = String(course || '').trim();
+      if (!txt) return '';
+      if (/^kh(?:óa|oá|oa)\b/i.test(txt)) return txt;
+      return `Khóa ${txt}`;
     },
 
     isPrimaryAdmin(userObj) {
@@ -168,6 +183,16 @@
       if (ws.serverTodayIso) this.state.serverTodayIso = ws.serverTodayIso;
       if (ws.serverTodayShort) this.state.serverTodayShort = ws.serverTodayShort;
       if (ws.serverTodayDisplay) this.state.serverTodayDisplay = ws.serverTodayDisplay;
+      if (Array.isArray(ws.teacherDirectory)) this.state.teacherDirectory = ws.teacherDirectory;
+      if (Array.isArray(ws.delegatedToMe)) this.state.delegatedToMe = ws.delegatedToMe;
+      if (Array.isArray(ws.delegatedByMe)) this.state.delegatedByMe = ws.delegatedByMe;
+      if (ws.holidayLocks) this.state.holidayLocks = ws.holidayLocks;
+      this.renderDelegatedBanner();
+      this.updateActiveClassesSidebarBadge();
+      if (this.state.currentPage === 'class-summary') {
+        this.populateClassSummaryTeacherFilter();
+        this.renderClassSummary();
+      }
 
       if (ws.dashboard) {
         this.applyOverviewData(ws.dashboard);
@@ -454,6 +479,7 @@
       if (skipFetch) return;
       if (pageName === 'overview') this.loadOverview(false);
       else if (pageName === 'attendance') this.initAttendancePage();
+      else if (pageName === 'class-summary') this.loadClassSummary(false);
       else if (pageName === 'classes') this.loadClasses(false);
       else if (pageName === 'teachers') this.initTeachersPage();
       else if (pageName === 'teaching-stats') this.initTeachingStatsPage();
@@ -1471,13 +1497,20 @@
         }
       }
 
+      const isMultiTeacher = this.getClassFormTeacherMode(prefix) === 'MULTI';
+      if (!this.state.formDayTeachers) this.state.formDayTeachers = { cf: {}, pc: {}, cm: {} };
+      if (!this.state.formDayTeachers[prefix]) this.state.formDayTeachers[prefix] = {};
+      const dtStore = this.state.formDayTeachers[prefix];
+      const staffList = isMultiTeacher ? this.getActiveTeachersList() : [];
+      const defaultTeacherId = ((document.getElementById(`${prefix}-teacher`) || {}).value || '').trim();
+
       const headerHtml = `
         <div class="day-time-head">
           <span>Thứ học</span>
           <span>Từ giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
           <span></span>
           <span>Đến giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
-          <span style="text-align: right;">Thời lượng</span>
+          <span style="text-align: right;">${isMultiTeacher ? 'GV dạy thứ này / Giờ' : 'Thời lượng'}</span>
         </div>`;
 
       const rowsHtml = selectedDays
@@ -1498,8 +1531,28 @@
           const durText = isBadFormat ? 'Sai định dạng' : isRangeErr ? 'Sai giờ' : isMissing ? 'Nhập giờ' : dur > 0 ? `${dur} giờ` : '—';
           const dayFull = this.formatWeekdayVn(dow, false);
 
+          let teacherSelectHtml = '';
+          if (isMultiTeacher) {
+            const curTid = dtStore[dow] || defaultTeacherId || '';
+            if (curTid && !dtStore[dow]) dtStore[dow] = curTid;
+            const optsHtml =
+              '<option value="">-- Chọn GV --</option>' +
+              staffList
+                .map(
+                  (u) =>
+                    `<option value="${this.escapeHtml(u.UserID)}" ${String(u.UserID) === String(curTid) ? 'selected' : ''}>${this.escapeHtml(u.FullName)}</option>`
+                )
+                .join('');
+            teacherSelectHtml = `
+              <select
+                class="form-select day-time-row__teacher"
+                aria-label="Giáo viên dạy ${this.escapeHtml(dayFull)}"
+                onchange="App.handleDayTeacherChange('${prefix}', ${dow}, this.value)"
+              >${optsHtml}</select>`;
+          }
+
           return `
-            <div class="day-time-row ${isErr ? 'day-time-row--error' : isMissing ? 'day-time-row--missing' : ''}" data-day="${dow}">
+            <div class="day-time-row ${isErr ? 'day-time-row--error' : isMissing ? 'day-time-row--missing' : ''}" data-day="${dow}" style="${isMultiTeacher ? 'flex-wrap: wrap;' : ''}">
               <span class="day-time-row__badge">${this.escapeHtml(dayFull)}</span>
               <input
                 type="text"
@@ -1528,15 +1581,82 @@
                 oninput="App.handleDayTimeInputChange('${prefix}', ${dow}, 'end', this.value)"
                 onblur="App.handleDayTimeInputBlur('${prefix}', ${dow}, 'end', this)"
               />
+              ${teacherSelectHtml}
               <span class="day-time-row__dur" style="${isErr ? 'color: var(--hk-danger);' : isMissing ? 'color: var(--hk-warning);' : ''}">${durText}</span>
             </div>`;
         })
         .join('');
 
-      const hintHtml =
-        '<div style="font-size: 11.5px; color: var(--hk-muted); margin-top: 2px;">Mẹo: Nhập trực tiếp giờ 24h (VD: <strong>17:30</strong>, <strong>17h30</strong>, <strong>1730</strong>) hoặc bấm vào ô để chọn nhanh.</div>';
+      const hintHtml = isMultiTeacher
+        ? '<div style="font-size: 11.5px; color: var(--hk-brand-800); margin-top: 2px;"><i class="bi bi-people-fill"></i> Chế độ <strong>Lớp nhiều giáo viên</strong>: mỗi thứ có thể chọn 1 GV khác nhau — hệ thống tự đồng bộ quyền truy cập, tính công và cảnh báo đúng người.</div>'
+        : '<div style="font-size: 11.5px; color: var(--hk-muted); margin-top: 2px;">Mẹo: Nhập trực tiếp giờ 24h (VD: <strong>17:30</strong>, <strong>17h30</strong>, <strong>1730</strong>) hoặc bấm vào ô để chọn nhanh.</div>';
 
       listEl.innerHTML = headerHtml + rowsHtml + hintHtml;
+    },
+
+    getActiveTeachersList() {
+      if (Array.isArray(this.state.users) && this.state.users.length > 0) {
+        return this.state.users.filter((u) => String(u.Status || 'ACTIVE').toUpperCase() === 'ACTIVE');
+      }
+      if (Array.isArray(this.state.teacherDirectory) && this.state.teacherDirectory.length > 0) {
+        return this.state.teacherDirectory;
+      }
+      return [];
+    },
+
+    getClassFormTeacherMode(prefix) {
+      const checked = document.querySelector(`input[name="${prefix}-teacher-mode"]:checked`);
+      return checked && String(checked.value).toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE';
+    },
+
+    setClassFormTeacherMode(prefix, mode, dayTeachersMap) {
+      const m = String(mode || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE';
+      document.querySelectorAll(`input[name="${prefix}-teacher-mode"]`).forEach((r) => {
+        r.checked = String(r.value).toUpperCase() === m;
+      });
+      if (!this.state.formDayTeachers) this.state.formDayTeachers = { cf: {}, pc: {}, cm: {} };
+      this.state.formDayTeachers[prefix] = Object.assign({}, dayTeachersMap || {});
+      const lbl = document.getElementById(`${prefix}-teacher-label`);
+      if (lbl) {
+        lbl.textContent = m === 'MULTI' ? 'GV chủ nhiệm / đại diện lớp' : 'Giáo viên phụ trách';
+      }
+    },
+
+    handleClassTeacherModeChange(prefix) {
+      const m = this.getClassFormTeacherMode(prefix);
+      const lbl = document.getElementById(`${prefix}-teacher-label`);
+      if (lbl) {
+        lbl.textContent = m === 'MULTI' ? 'GV chủ nhiệm / đại diện lớp' : 'Giáo viên phụ trách';
+      }
+      this.renderClassDayTimeRows(prefix);
+    },
+
+    handleDayTeacherChange(prefix, dow, teacherId) {
+      if (!this.state.formDayTeachers) this.state.formDayTeachers = { cf: {}, pc: {}, cm: {} };
+      if (!this.state.formDayTeachers[prefix]) this.state.formDayTeachers[prefix] = {};
+      this.state.formDayTeachers[prefix][dow] = String(teacherId || '').trim();
+    },
+
+    collectClassFormDayTeachers(prefix, selectedDays) {
+      const mode = this.getClassFormTeacherMode(prefix);
+      if (mode !== 'MULTI') return { mode: 'SINGLE', dayTeachers: {}, error: '' };
+      const store = (this.state.formDayTeachers && this.state.formDayTeachers[prefix]) || {};
+      const fallbackTid = ((document.getElementById(`${prefix}-teacher`) || {}).value || '').trim();
+      const map = {};
+      const missing = [];
+      (selectedDays || []).forEach((d) => {
+        const tid = String(store[d] || fallbackTid || '').trim();
+        if (tid) map[d] = tid;
+        else missing.push(this.formatWeekdayVn(d, false));
+      });
+      if (missing.length > 0) {
+        return {
+          mode: 'MULTI',
+          dayTeachers: map,
+          error: `Chế độ nhiều giáo viên: vui lòng chọn giáo viên phụ trách cho ${missing.join(', ')}.`,
+        };
+      }
+      return { mode: 'MULTI', dayTeachers: map, error: '' };
     },
 
     parseFlexibleTime24h(raw, isLiveTyping) {
@@ -1700,7 +1820,7 @@
 
       const sessionsEl = document.getElementById(prefix === 'cm' ? 'cm-total-sessions' : `${prefix}-sessions`);
       const weeksEl = document.getElementById(`${prefix}-weeks`);
-      const total = Math.max(1, Math.min(60, parseInt(totalSessions, 10) || 16));
+      const total = Math.max(1, Math.min(100, parseInt(totalSessions, 10) || 16));
       if (sessionsEl) sessionsEl.value = total;
       if (weeksEl) weeksEl.value = weekdays.length > 0 ? Math.ceil(total / weekdays.length) : 8;
 
@@ -1732,12 +1852,12 @@
       const weeksRaw = weeksEl ? parseInt(String(weeksEl.value || '').trim(), 10) : NaN;
       let warn = '';
       if (selectedCount > 0 && !isNaN(weeksRaw) && weeksRaw >= 1) {
-        const maxWeeks = Math.floor(60 / selectedCount);
-        if (weeksRaw * selectedCount > 60) {
+        const maxWeeks = Math.floor(100 / selectedCount);
+        if (weeksRaw * selectedCount > 100) {
           const cappedSessions = maxWeeks * selectedCount;
           if (weeksEl) weeksEl.value = maxWeeks;
           if (sessionsEl) sessionsEl.value = cappedSessions;
-          warn = `Tối đa 60 buổi mỗi khóa (với ${selectedCount} buổi/tuần tương ứng tối đa ${maxWeeks} tuần = ${cappedSessions} buổi) — hệ thống đã tự điều chỉnh cho khớp.`;
+          warn = `Tối đa 100 buổi mỗi khóa (với ${selectedCount} buổi/tuần tương ứng tối đa ${maxWeeks} tuần = ${cappedSessions} buổi) — hệ thống đã tự điều chỉnh cho khớp.`;
         } else if (sessionsEl) {
           sessionsEl.value = weeksRaw * selectedCount;
         }
@@ -1756,14 +1876,14 @@
       }
       const selectedCount = daysBox ? daysBox.querySelectorAll('input[type="checkbox"]:checked').length : 0;
       const perWeek = selectedCount || 2;
-      const maxWeeks = Math.floor(60 / perWeek);
+      const maxWeeks = Math.floor(100 / perWeek);
       const rawWeeks = parseInt(String(weeksEl.value || '').trim(), 10) || 1;
       let weeks = Math.max(1, rawWeeks);
       let warn = '';
       if (weeks > maxWeeks) {
         weeks = maxWeeks;
         weeksEl.value = maxWeeks;
-        warn = `Tối đa 60 buổi mỗi khóa (với ${perWeek} buổi/tuần chỉ được tối đa ${maxWeeks} tuần = ${maxWeeks * perWeek} buổi).`;
+        warn = `Tối đa 100 buổi mỗi khóa (với ${perWeek} buổi/tuần chỉ được tối đa ${maxWeeks} tuần = ${maxWeeks * perWeek} buổi).`;
       }
       if (sessionsEl) sessionsEl.value = weeks * perWeek;
       this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true, customWarning: warn });
@@ -1772,7 +1892,7 @@
     handleClassSessionsChange(prefix) {
       const sessionsEl = document.getElementById(prefix === 'cm' ? 'cm-total-sessions' : `${prefix}-sessions`);
       if (!sessionsEl || String(sessionsEl.value || '').trim() === '') {
-        this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true, customWarning: 'Vui lòng nhập Tổng số buổi (từ 1 đến 60).' });
+        this.syncClassFormSchedulePreview(prefix, { keepWeeksInput: true, customWarning: 'Vui lòng nhập Tổng số buổi (từ 1 đến 100).' });
         return;
       }
       this.syncClassFormSchedulePreview(prefix);
@@ -1811,10 +1931,10 @@
           });
           return;
         }
-        if (sessionsEl) sessionsEl.value = Math.min(60, cnt);
+        if (sessionsEl) sessionsEl.value = Math.min(100, cnt);
         const warn =
-          cnt > 60
-            ? `Khoảng ngày bạn chọn có ${cnt} buổi (vượt tối đa 60 buổi/khóa) — hệ thống đã giới hạn 60 buổi.`
+          cnt > 100
+            ? `Khoảng ngày bạn chọn có ${cnt} buổi (vượt tối đa 100 buổi/khóa) — hệ thống đã giới hạn 100 buổi.`
             : '';
         this.syncClassFormSchedulePreview(prefix, { customWarning: warn });
         return;
@@ -1875,7 +1995,7 @@
 
       const sessionsRaw = sessionsEl ? String(sessionsEl.value || '').trim() : '';
       const parsedTotal = parseInt(sessionsRaw, 10);
-      const validTotal = !isNaN(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 60;
+      const validTotal = !isNaN(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 100;
       const total = validTotal ? parsedTotal : 16;
 
       if (weeksEl && selectedDays.length > 0) {
@@ -2006,14 +2126,47 @@
       }
 
       if (sObj && sObj.isCancelled) {
+        const adminMark = sObj.cancelledByName ? ` • Admin xác nhận: ${sObj.cancelledByName}` : '';
         return {
           state: 'cancelled',
           iso: iso,
           rawDate: rawDate,
           editable: false,
-          reason: `Buổi ${sessionNo} (${rawDate}) đã báo NGHỈ${sObj.overrideNote ? ` (${sObj.overrideNote})` : ''} — không điểm danh.`,
+          reason: `Buổi ${sessionNo} (${rawDate}) đã được Admin khóa NGHỈ${sObj.overrideNote ? ` (${sObj.overrideNote})` : ''}${adminMark} — không điểm danh.`,
         };
       }
+
+      // Kiểm tra phân quyền theo buổi cho lớp nhiều GV & buổi được nhờ dạy thế (Admin luôn có toàn quyền)
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const curUid = (this.state.user && String(this.state.user.UserID || '').trim()) || '';
+      if (!isAdmin && g) {
+        if (g.isDelegatedOnly) {
+          const delSnos = Array.isArray(g.delegatedSessionNos) ? g.delegatedSessionNos : [];
+          if (!delSnos.includes(sessionNo)) {
+            return {
+              state: 'delegated_locked',
+              iso: iso,
+              rawDate: rawDate,
+              editable: false,
+              reason: `Bạn chỉ được chuyển quyền điểm danh cho buổi được nhờ dạy thế (Buổi ${delSnos.join(', ')}).`,
+            };
+          }
+        }
+        const allowedTid = sObj ? String(sObj.markerAllowedTeacherId || '').trim() : '';
+        if (allowedTid && curUid && allowedTid !== curUid) {
+          const allowedName =
+            (sObj && (sObj.isActiveSubstitute || sObj.isMarkOnlyProxy ? sObj.substituteTeacherName : sObj.assignedTeacherName)) ||
+            allowedTid;
+          return {
+            state: 'other_teacher',
+            iso: iso,
+            rawDate: rawDate,
+            editable: false,
+            reason: `Buổi ${sessionNo} (${rawDate}) thuộc lịch dạy của ${allowedName}. Nếu bạn dạy thay, hãy nhờ giáo viên đó bấm "Nhờ dạy thế" hoặc liên hệ Quản trị viên.`,
+          };
+        }
+      }
+
       if (iso === today.iso) {
         return {
           state: 'today',
@@ -2748,13 +2901,56 @@
 
       const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
       const isClosed = this.isCurrentGridClassClosed();
+      const isDelegatedOnly = !!g.isDelegatedOnly;
+      const isMultiTeacherClass = String((g.classInfo && g.classInfo.TeacherMode) || '').toUpperCase() === 'MULTI';
       const canAdjustSession = isAdmin && !isClosed && this.isCurrentGridScheduleConfigured(g);
+
+      // Tính tóm tắt số buổi thực dạy theo từng giáo viên trong khóa (hiển thị khi lớp nhiều GV hoặc có dạy thế)
+      const teacherSummaryBar = document.getElementById('att-teacher-summary-bar');
+      let hasAnySub = false;
+      const taughtByTeacherMap = {};
+      for (let s = 1; s <= total; s++) {
+        const so = sessions[s] || {};
+        if (so.isActiveSubstitute || so.substituteTeacherId || so.substitute) hasAnySub = true;
+        if (so.isCancelled) continue;
+        const hasMarks = students.some((st) => st.marks && st.marks[s]);
+        if (!hasMarks) continue;
+        const tLabel = so.proxyType === 'EXTERNAL_ONLY'
+          ? `${so.substitute || 'GV ngoài'} (GV ngoài)`
+          : so.isActiveSubstitute
+            ? `${so.substituteTeacherName || 'GV dạy thế'}${so.proxyStatus === 'PENDING' ? ' (chờ duyệt)' : ' (dạy thế)'}`
+            : so.effectiveTeacherName || so.assignedTeacherName || (g.classInfo && g.classInfo.TeacherName) || 'GV';
+        taughtByTeacherMap[tLabel] = (taughtByTeacherMap[tLabel] || 0) + 1;
+      }
+      if (teacherSummaryBar) {
+        const entries = Object.keys(taughtByTeacherMap);
+        if ((isMultiTeacherClass || hasAnySub) && entries.length > 0) {
+          const chips = entries
+            .map((name) => `<span class="schedule-slot-chip"><strong>${this.escapeHtml(name)}</strong>: ${taughtByTeacherMap[name]} buổi</span>`)
+            .join('');
+          teacherSummaryBar.innerHTML = `<i class="bi bi-people-fill" style="color: var(--hk-brand-700);"></i> <strong>Thống kê GV đã dạy khóa này:</strong> ${chips}`;
+          teacherSummaryBar.classList.remove('hidden');
+        } else {
+          teacherSummaryBar.innerHTML = '';
+          teacherSummaryBar.classList.add('hidden');
+        }
+      }
 
       // Hàng 2: SESSION (1..total + nút ✓ cho buổi hôm nay hoặc buổi Admin mở khóa)
       let sessionCells = '';
       let dateCells = '';
+      let teacherCells = '';
       let subCells = '';
       let countCells = '';
+      const showTeacherRow = isMultiTeacherClass || hasAnySub;
+
+      const shortTeacherLabel = (fullName) => {
+        const clean = String(fullName || '').trim();
+        if (!clean) return '—';
+        const parts = clean.split(/\s+/);
+        if (parts.length <= 2) return clean;
+        return parts.slice(-2).join(' ');
+      };
 
       for (let s = 1; s <= total; s++) {
         const isWeekEnd = s % perWeek === 0 || s === total;
@@ -2802,7 +2998,7 @@
           actionBtnHtml = `<span style="font-size: 10px; opacity: 0.55;" title="${this.escapeHtml(lockState.reason)}"><i class="bi bi-lock-fill"></i></span>`;
         }
 
-        const subRo = isClosed || (!isAdmin && !lockState.editable) ? 'readonly' : '';
+        const subRo = isClosed || isDelegatedOnly || (!isAdmin && !lockState.editable) ? 'readonly' : '';
 
         sessionCells += `
           <th class="att-session-col ${sepCls} ${colStateCls}">
@@ -2815,9 +3011,11 @@
         const timeTitlePart = sObj.timeRange ? ` (${sObj.dayLabel ? sObj.dayLabel + ' ' : ''}${sObj.timeRange})` : '';
         const origPart = sObj.isRescheduled && sObj.autoDate ? ` • Lịch gốc: ${sObj.autoDate}` : '';
         const notePart = sObj.overrideNote ? ` • ${sObj.overrideNote}` : '';
-        const cancelPart = sObj.isCancelled ? ' • ĐÃ BÁO NGHỈ' : '';
+        const cancelPart = sObj.isCancelled
+          ? ` • ĐÃ BÁO NGHỈ${sObj.cancelledByName ? ' (Admin: ' + sObj.cancelledByName + ')' : ''}`
+          : '';
         const unlockPart = sObj.allowUnlock ? ' • Admin đang mở khóa điểm danh' : '';
-        const clickHint = canAdjustSession ? ' — Bấm để đổi ngày, báo nghỉ lễ hoặc mở khóa' : '';
+        const clickHint = canAdjustSession ? ' — Bấm để đổi ngày, báo nghỉ lễ, dạy thế hoặc mở khóa' : '';
         const dateTooltip = sObj.date
           ? `Buổi ${s}: ${sObj.date}${timeTitlePart}${cancelPart}${origPart}${notePart}${unlockPart}${clickHint}`
           : 'Chưa có lịch khai giảng';
@@ -2855,6 +3053,30 @@
               </div>
               ${sObj.timeRange ? `<span class="att-session-time-sub">${this.escapeHtml(sObj.timeRange)}</span>` : ''}
             </th>`;
+        }
+
+        if (showTeacherRow) {
+          let tHtml = '';
+          let tTip = '';
+          if (sObj.isCancelled) {
+            tHtml = '<span style="color: #9a3412;">NGHỈ</span>';
+            tTip = sObj.cancelledByName ? `Admin xác nhận nghỉ: ${sObj.cancelledByName}` : 'Đã báo nghỉ';
+          } else if (sObj.isActiveSubstitute && sObj.substituteTeacherName) {
+            const pend = sObj.proxyStatus === 'PENDING' ? '<div class="grid-teacher-tag--pending">Chờ duyệt</div>' : '';
+            tHtml = `<span class="grid-teacher-tag--sub">${this.escapeHtml(shortTeacherLabel(sObj.substituteTeacherName))}</span>${pend}`;
+            tTip = `Dạy thế: ${sObj.substituteTeacherName}${sObj.originalTeacherName ? ' (thay ' + sObj.originalTeacherName + ')' : ''}${sObj.proxyNote ? ' • ' + sObj.proxyNote : ''}`;
+          } else if (sObj.isMarkOnlyProxy && sObj.substituteTeacherName) {
+            tHtml = `${this.escapeHtml(shortTeacherLabel(sObj.assignedTeacherName))}<div style="font-size: 9.5px; color: #0369a1;">ĐD: ${this.escapeHtml(shortTeacherLabel(sObj.substituteTeacherName))}</div>`;
+            tTip = `GV chính: ${sObj.assignedTeacherName} • Điểm danh hộ: ${sObj.substituteTeacherName}`;
+          } else if (sObj.proxyType === 'EXTERNAL_ONLY' && sObj.substitute) {
+            tHtml = `<span class="grid-teacher-tag--sub">${this.escapeHtml(shortTeacherLabel(sObj.substitute))}</span>`;
+            tTip = `GV bản ngữ / ngoài: ${sObj.substitute}`;
+          } else {
+            const nm = sObj.effectiveTeacherName || sObj.assignedTeacherName || '';
+            tHtml = this.escapeHtml(shortTeacherLabel(nm));
+            tTip = nm ? `GV phụ trách buổi ${s}: ${nm}` : '';
+          }
+          teacherCells += `<th class="att-session-col ${sepCls} ${colStateCls}" title="${this.escapeHtml(tTip)}">${tHtml}</th>`;
         }
 
         subCells += `
@@ -2934,9 +3156,9 @@
                 <input
                   type="text"
                   class="grid-note-input"
-                  placeholder="Ghi chú..."
+                  placeholder="${isDelegatedOnly ? '—' : 'Ghi chú...'}"
                   value="${this.escapeHtml(st.Note || '')}"
-                  ${isClosed ? 'readonly' : ''}
+                  ${isClosed || isDelegatedOnly ? 'readonly' : ''}
                   oninput="App.updateStudentCourseNote(${idx}, this.value)"
                 />
               </td>
@@ -2944,14 +3166,22 @@
         })
         .join('');
 
+      const headRowSpan = showTeacherRow ? 6 : 5;
+      const teacherRowHtml = showTeacherRow
+        ? `<tr class="grid-teacher-row">
+              <th colspan="3" class="att-sticky-label att-grid__row-label">GIÁO VIÊN BUỔI</th>
+              ${teacherCells}
+            </tr>`
+        : '';
+
       wrap.innerHTML = `
         <table id="att-grid-table" class="att-grid">
           <thead>
             <tr class="att-grid__row-week">
               <th colspan="3" class="att-sticky-label att-grid__row-label">WEEK (TUẦN)</th>
               ${weekCells}
-              <th rowspan="5" class="att-absent-col">No. of days<br />absent</th>
-              <th rowspan="5" class="att-note-col">NOTE</th>
+              <th rowspan="${headRowSpan}" class="att-absent-col">No. of days<br />absent</th>
+              <th rowspan="${headRowSpan}" class="att-note-col">NOTE</th>
             </tr>
             <tr class="att-grid__row-session">
               <th colspan="3" class="att-sticky-label att-grid__row-label">SESSION (BUỔI)</th>
@@ -2961,6 +3191,7 @@
               <th colspan="3" class="att-sticky-label att-grid__row-label">DATE (NGÀY HỌC)</th>
               ${dateCells}
             </tr>
+            ${teacherRowHtml}
             <tr class="att-grid__row-sub">
               <th colspan="3" class="att-sticky-label att-grid__row-label">SUBSTITUTE / NATIVE TEACHER</th>
               ${subCells}
@@ -3184,8 +3415,8 @@
       }
     },
 
-    /* ===== Hộp thoại Thông tin khóa học (CLASS / COURSE / BOOK / SỐ BUỔI) ===== */
-    openClassMetaModal() {
+    /* ===== Hộp thoại Thông tin khóa học (CLASS / COURSE / BOOK / SỐ BUỔI / NHIỀU GV) ===== */
+    async openClassMetaModal() {
       const g = this.state.gridData;
       if (!g || !g.classInfo) {
         this.toast('Vui lòng chọn một lớp học trước.', 'warning');
@@ -3200,6 +3431,8 @@
       document.getElementById('cm-total-sessions').value = info.TotalSessions || 16;
       document.getElementById('cm-prepared-by').value = info.PreparedBy || '';
       document.getElementById('cm-director').value = info.DirectorName || 'HUỲNH VĂN DIỂN';
+      await this.populateClassTeacherOptions(info.TeacherID || '', 'cm-teacher');
+      this.setClassFormTeacherMode('cm', info.TeacherMode || 'SINGLE', info.DayTeachers || {});
       this.initClassFormScheduleInputs('cm', info.Schedule || '', info.OpeningDate || '', info.TotalSessions || 16);
       document.getElementById('modal-class-meta').classList.remove('hidden');
     },
@@ -3234,10 +3467,20 @@
         return;
       }
 
+      const tCfg = this.collectClassFormDayTeachers('cm', preview.selectedDays);
+      if (tCfg.error) {
+        errTxt.textContent = tCfg.error;
+        errBox.classList.remove('hidden');
+        return;
+      }
+
       const payload = {
         ClassID: classId,
         ClassName: document.getElementById('cm-classname').value.trim(),
         Course: document.getElementById('cm-course').value.trim(),
+        TeacherID: ((document.getElementById('cm-teacher') || {}).value || '').trim(),
+        TeacherMode: tCfg.mode,
+        DayTeachers: tCfg.dayTeachers,
         Schedule: preview.scheduleCombined,
         DayTimes: preview.dayTimes,
         Room: document.getElementById('cm-room').value.trim(),
@@ -3357,14 +3600,14 @@
           const datePart = so.isoDate ? this.formatIsoToVnDate(so.isoDate) : so.date || '—';
           opts += `<option value="${s}">Buổi ${s} — ${dayPart}${datePart}${so.timeRange ? ' (' + so.timeRange + ')' : ''}${tagTxt}</option>`;
         }
-        if (total < 60) {
+        if (total < 100) {
           opts += `<option value="NEW">+ Mở thêm 1 buổi học bù mới (Buổi ${total + 1} — kéo dài khóa +1 buổi)</option>`;
         }
         selEl.innerHTML = opts;
       }
 
       const targetVal =
-        String(sessionNo) === 'NEW' && total < 60
+        String(sessionNo) === 'NEW' && total < 100
           ? 'NEW'
           : String(Math.min(Math.max(parseInt(sessionNo, 10) || 1, 1), total));
       if (selEl) selEl.value = targetVal;
@@ -3486,14 +3729,66 @@
       if (noteReEl) noteReEl.value = sObj.overrideNote || '';
       if (unlockReEl) unlockReEl.checked = !!sObj.allowUnlock;
       if (shiftEl) shiftEl.value = '1';
-      if (noteHolEl) noteHolEl.value = '';
+      if (noteHolEl) noteHolEl.value = sObj.isCancelled ? (sObj.overrideNote || '') : '';
       if (unlockTogEl) unlockTogEl.checked = !sObj.allowUnlock;
       if (noteUnlEl) noteUnlEl.value = sObj.overrideNote || '';
+
+      // Khởi tạo panel Dạy thế cho buổi đang chọn
+      const subSel = document.getElementById('sa-sub-teacher-id');
+      if (subSel) {
+        const staff = this.getActiveTeachersList();
+        const origId = String(sObj.originalTeacherId || sObj.assignedTeacherId || '').trim();
+        subSel.innerHTML =
+          '<option value="">-- Chọn giáo viên dạy thế --</option>' +
+          staff
+            .filter((u) => String(u.UserID) !== origId)
+            .map((u) => `<option value="${this.escapeHtml(u.UserID)}">${this.escapeHtml(u.FullName)}${u.Position ? ' (' + this.escapeHtml(u.Position) + ')' : ''}</option>`)
+            .join('');
+        subSel.value = sObj.substituteTeacherId || '';
+      }
+      const isExtSub = sObj.proxyType === 'EXTERNAL_ONLY' || sObj.proxyType === 'EXTERNAL_CO_TEACH';
+      document.querySelectorAll('input[name="sa-sub-mode"]').forEach((r) => {
+        r.checked = r.value === (isExtSub ? 'EXTERNAL' : 'INTERNAL');
+      });
+      const subProxyType = document.getElementById('sa-sub-proxy-type');
+      if (subProxyType) subProxyType.value = sObj.proxyType === 'MARK_ONLY' ? 'MARK_ONLY' : 'SUBSTITUTE';
+      const subExtName = document.getElementById('sa-sub-external-name');
+      if (subExtName) subExtName.value = isExtSub ? (sObj.substitute || '') : '';
+      const subExtCredit = document.getElementById('sa-sub-external-credit-main');
+      if (subExtCredit) subExtCredit.checked = sObj.proxyType === 'EXTERNAL_CO_TEACH';
+      const subNoteEl = document.getElementById('sa-sub-note');
+      if (subNoteEl) subNoteEl.value = sObj.proxyNote || '';
+      const subClearWrap = document.getElementById('sa-sub-clear-wrap');
+      if (subClearWrap) {
+        subClearWrap.classList.toggle('hidden', !(sObj.substituteTeacherId || isExtSub));
+      }
+      this.handleSubModeChange();
+      this.handleHolidayStyleChange();
 
       const hasSessionOverride = !!(sObj.isCancelled || sObj.isRescheduled || sObj.customTimeSlot || sObj.allowUnlock || sObj.overrideNote);
       if (resetOneBtn) resetOneBtn.classList.toggle('hidden', !hasSessionOverride);
       if (resetAllBtn) resetAllBtn.classList.toggle('hidden', !g.hasOverrides);
 
+      this.updateSessionAdjustPreview();
+    },
+
+    handleHolidayStyleChange() {
+      const checked = document.querySelector('input[name="sa-holiday-style"]:checked');
+      const style = checked ? checked.value : 'cancel_extend';
+      const shiftWrap = document.getElementById('sa-shift-count-wrap');
+      const cancelWrap = document.getElementById('sa-cancel-extend-wrap');
+      if (shiftWrap) shiftWrap.classList.toggle('hidden', style !== 'holiday_shift');
+      if (cancelWrap) cancelWrap.classList.toggle('hidden', style !== 'cancel_extend');
+      this.updateSessionAdjustPreview();
+    },
+
+    handleSubModeChange() {
+      const checked = document.querySelector('input[name="sa-sub-mode"]:checked');
+      const m = checked ? checked.value : 'INTERNAL';
+      const intBox = document.getElementById('sa-sub-internal-box');
+      const extBox = document.getElementById('sa-sub-external-box');
+      if (intBox) intBox.classList.toggle('hidden', m !== 'INTERNAL');
+      if (extBox) extBox.classList.toggle('hidden', m !== 'EXTERNAL');
       this.updateSessionAdjustPreview();
     },
 
@@ -3509,9 +3804,11 @@
 
       const pRe = document.getElementById('sa-panel-reschedule');
       const pHol = document.getElementById('sa-panel-holiday');
+      const pSub = document.getElementById('sa-panel-substitute');
       const pUnl = document.getElementById('sa-panel-unlock');
       if (pRe) pRe.classList.toggle('hidden', m !== 'reschedule');
       if (pHol) pHol.classList.toggle('hidden', m !== 'holiday_shift');
+      if (pSub) pSub.classList.toggle('hidden', m !== 'substitute');
       if (pUnl) pUnl.classList.toggle('hidden', m !== 'toggle_unlock');
 
       document.getElementById('sa-error').classList.add('hidden');
@@ -3598,6 +3895,9 @@
           `<div style="margin-top: 3px; font-size: 12px;">${this.escapeHtml(openNote)}</div>` +
           warnHtml;
       } else if (mode === 'holiday_shift') {
+        const styleChecked = document.querySelector('input[name="sa-holiday-style"]:checked');
+        const holStyle = styleChecked ? styleChecked.value : 'cancel_extend';
+        const extendMakeup = !!((document.getElementById('sa-extend-makeup') || {}).checked);
         const shiftCount = Math.max(1, Math.min(10, parseInt((document.getElementById('sa-shift-count') || {}).value, 10) || 1));
         const students = g.students || [];
         const currentHasMarks = students.some((st) => st.marks && st.marks[sno]);
@@ -3621,23 +3921,22 @@
         const baseIso = sObj.isoDate || '';
         const baseDow = this.formatWeekdayVn(this.getIsoWeekday(baseIso), true);
 
-        if (firstMarkedAfter > 0) {
-          // Đã chấm các buổi sau -> Đánh dấu buổi này là NGHỈ + tự động kéo dài thêm 1 buổi ở cuối khóa!
+        if (holStyle === 'cancel_extend' || firstMarkedAfter > 0) {
           let lastEffIso = baseIso;
           for (let s = 1; s <= total; s++) {
             if (sessions[s] && sessions[s].isoDate && sessions[s].isoDate > lastEffIso) {
               lastEffIso = sessions[s].isoDate;
             }
           }
-          const extra = this.generateNextScheduledDates(lastEffIso, weekdays, 1, 0);
+          const extra = extendMakeup ? this.generateNextScheduledDates(lastEffIso, weekdays, 1, 0) : [];
           const extraIso = extra[0] || '';
           const extraDow = extraIso ? this.formatWeekdayVn(this.getIsoWeekday(extraIso), true) : '';
           previewEl.innerHTML =
-            `<i class="bi bi-calendar2-plus-fill" style="margin-right: 4px;"></i>` +
-            `Vì Buổi ${firstMarkedAfter} đã có điểm danh, hệ thống sẽ <strong>đánh dấu Buổi ${sno} (${baseDow} ${this.formatIsoToVnDate(baseIso)}) là NGHỈ</strong> ` +
-            `và <strong>tự động kéo dài thêm 1 buổi ở cuối khóa</strong>` +
-            (extraIso ? ` (Buổi <strong>${total + 1}</strong>: <strong>${extraDow} ${this.formatIsoToVnDate(extraIso)}</strong>)` : '') +
-            ` để học viên vẫn học đủ số buổi.`;
+            `<i class="bi bi-shield-check" style="margin-right: 4px;"></i>` +
+            `Hệ thống sẽ <strong>khóa Buổi ${sno} (${baseDow} ${this.formatIsoToVnDate(baseIso)}) là NGHỈ (có dấu xác nhận Admin &amp; tắt cảnh báo đỏ)</strong>` +
+            (extendMakeup && extraIso
+              ? ` và <strong>tự động kéo dài thêm 1 buổi cuối khóa</strong> (Buổi <strong>${total + 1}</strong>: <strong>${extraDow} ${this.formatIsoToVnDate(extraIso)}</strong>).`
+              : ' (không nối thêm buổi cuối khóa).');
           return;
         }
 
@@ -3662,6 +3961,43 @@
             ? ` → Buổi <strong>${total}</strong> kết thúc <strong>${lastNewDow} ${this.formatIsoToVnDate(lastNew)}</strong>`
             : '') +
           ` (giữ nguyên chuẩn <strong>${total} buổi</strong>).`;
+      } else if (mode === 'substitute') {
+        const subModeChecked = document.querySelector('input[name="sa-sub-mode"]:checked');
+        const subMode = subModeChecked ? subModeChecked.value : 'INTERNAL';
+        const origName = sObj.originalTeacherName || sObj.assignedTeacherName || (g.classInfo && g.classInfo.TeacherName) || 'GV chính';
+        if (sObj.isCancelled) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>Buổi ${sno} đang ở trạng thái NGHỈ — không thể phân công dạy thế.`;
+          return;
+        }
+        if (subMode === 'INTERNAL') {
+          const subSel = document.getElementById('sa-sub-teacher-id');
+          const subId = (subSel && subSel.value) || '';
+          const subName = subSel && subSel.selectedIndex > 0 ? subSel.options[subSel.selectedIndex].textContent : '';
+          const pType = ((document.getElementById('sa-sub-proxy-type') || {}).value || 'SUBSTITUTE');
+          if (!subId) {
+            previewEl.classList.add('schedule-preview-box--warn');
+            previewEl.innerHTML = '<i class="bi bi-person-check" style="margin-right: 4px;"></i>Chọn một giáo viên trong trung tâm để phân công dạy thế / điểm danh hộ buổi này.';
+            return;
+          }
+          previewEl.innerHTML =
+            pType === 'SUBSTITUTE'
+              ? `<i class="bi bi-person-check-fill" style="margin-right: 4px;"></i><strong>${this.escapeHtml(subName)}</strong> sẽ được cấp quyền chấm điểm danh đúng <strong>Buổi ${sno}</strong> và được <strong>cộng 1 buổi DẠY THẾ</strong> (không cộng cho ${this.escapeHtml(origName)}).`
+              : `<i class="bi bi-person-check-fill" style="margin-right: 4px;"></i><strong>${this.escapeHtml(subName)}</strong> được cấp quyền <strong>điểm danh hộ Buổi ${sno}</strong> — công buổi dạy vẫn tính cho <strong>${this.escapeHtml(origName)}</strong>.`;
+        } else {
+          const extName = ((document.getElementById('sa-sub-external-name') || {}).value || '').trim();
+          const creditMain = !!((document.getElementById('sa-sub-external-credit-main') || {}).checked);
+          if (!extName) {
+            previewEl.classList.add('schedule-preview-box--warn');
+            previewEl.innerHTML = '<i class="bi bi-person-badge" style="margin-right: 4px;"></i>Nhập tên giáo viên bản ngữ / giáo viên bên ngoài phụ trách buổi này.';
+            return;
+          }
+          previewEl.innerHTML =
+            `<i class="bi bi-person-badge-fill" style="margin-right: 4px;"></i>Ghi nhận GV ngoài <strong>${this.escapeHtml(extName)}</strong> cho Buổi ${sno} ` +
+            (creditMain
+              ? `(vẫn giữ tính công trợ giảng cho <strong>${this.escapeHtml(origName)}</strong>).`
+              : `(<strong>không</strong> cộng công buổi này cho ${this.escapeHtml(origName)}).`);
+        }
       } else {
         const allowUnlock = !!((document.getElementById('sa-unlock-toggle') || {}).checked);
         const curDateVn = sObj.isoDate ? this.formatIsoToVnDate(sObj.isoDate) : sObj.date || '—';
@@ -3683,6 +4019,53 @@
       }
     },
 
+    async handleClearSubstitute() {
+      const classId = this.state.selectedClassId;
+      const sno = parseInt((document.getElementById('sa-session-select') || {}).value, 10) || 0;
+      if (!classId || !sno) return;
+      if (!confirm(`Gỡ phân công dạy thế cho Buổi ${sno} và trả về giáo viên phụ trách ban đầu?`)) return;
+      try {
+        const res = await Api.call('apiAssignSubstitute', this.state.token, {
+          classId: classId,
+          sessionNo: sno,
+          mode: 'CLEAR',
+        });
+        if (res && res.ok) {
+          this.closeSessionAdjustModal();
+          this.invalidateAfterScheduleChange(classId);
+          this.toast((res.data && res.data.message) || 'Đã gỡ phân công dạy thế!', 'success');
+          await this.reloadCurrentAttendanceAfterOps();
+        } else {
+          this.toast((res && res.error) || 'Không thể gỡ dạy thế.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi kết nối: ' + err.message, 'danger');
+      }
+    },
+
+    invalidateAfterScheduleChange(classId) {
+      if (classId) delete this.state.gridCache[classId];
+      else this.state.gridCache = {};
+      this.state.loadedAt.classes = 0;
+      this.state.loadedAt.overview = 0;
+      this.state.loadedAt.teachingStats = 0;
+      this.state.loadedAt.teachers = 0;
+      this.state.teachingStatsKey = '';
+    },
+
+    async reloadCurrentAttendanceAfterOps() {
+      await this.loadClasses(false, true);
+      if (this.state.currentPage === 'attendance') {
+        this.renderClassPills();
+        await this.loadAttendanceGrid(true);
+      } else if (this.state.currentPage === 'teachers') {
+        await this.loadTeacherMonitoring(true);
+      } else if (this.state.currentPage === 'teaching-stats') {
+        await this.loadTeachingStats(true, true);
+      }
+      this.syncStateToSnapshot();
+    },
+
     async handleSaveSessionAdjust(event) {
       event.preventDefault();
       const classId = this.state.selectedClassId;
@@ -3702,6 +4085,53 @@
       const errTxt = document.getElementById('sa-error-text');
       const btn = document.getElementById('sa-submit-btn');
       errBox.classList.add('hidden');
+
+      // Trường hợp Tab Dạy thế -> gọi apiAssignSubstitute
+      if (mode === 'substitute') {
+        const subModeChecked = document.querySelector('input[name="sa-sub-mode"]:checked');
+        const subMode = subModeChecked ? subModeChecked.value : 'INTERNAL';
+        const subPayload = {
+          classId: classId,
+          sessionNo: sno,
+          mode: subMode,
+          substituteTeacherId: ((document.getElementById('sa-sub-teacher-id') || {}).value || '').trim(),
+          proxyType: ((document.getElementById('sa-sub-proxy-type') || {}).value || 'SUBSTITUTE').trim(),
+          externalName: ((document.getElementById('sa-sub-external-name') || {}).value || '').trim(),
+          creditMainTeacherForExternal: !!((document.getElementById('sa-sub-external-credit-main') || {}).checked),
+          note: ((document.getElementById('sa-sub-note') || {}).value || '').trim(),
+        };
+        if (subMode === 'INTERNAL' && !subPayload.substituteTeacherId) {
+          errTxt.textContent = 'Vui lòng chọn giáo viên dạy thế trong danh sách.';
+          errBox.classList.remove('hidden');
+          return;
+        }
+        if (subMode === 'EXTERNAL' && !subPayload.externalName) {
+          errTxt.textContent = 'Vui lòng nhập tên giáo viên bản ngữ / giáo viên ngoài.';
+          errBox.classList.remove('hidden');
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Đang lưu...';
+        try {
+          const res = await Api.call('apiAssignSubstitute', this.state.token, subPayload);
+          if (res && res.ok) {
+            this.closeSessionAdjustModal();
+            this.invalidateAfterScheduleChange(classId);
+            this.toast((res.data && res.data.message) || 'Đã phân công dạy thế!', 'success');
+            await this.reloadCurrentAttendanceAfterOps();
+          } else {
+            errTxt.textContent = (res && res.error) || 'Không thể phân công dạy thế.';
+            errBox.classList.remove('hidden');
+          }
+        } catch (err) {
+          errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+          errBox.classList.remove('hidden');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Lưu điều chỉnh';
+        }
+        return;
+      }
 
       const payload = { classId: classId, sessionNo: sno, action: mode };
 
@@ -3739,6 +4169,10 @@
         payload.overrideNote = ((document.getElementById('sa-note-reschedule') || {}).value || '').trim();
         payload.allowUnlock = !!((document.getElementById('sa-unlock-reschedule') || {}).checked);
       } else if (mode === 'holiday_shift') {
+        const styleChecked = document.querySelector('input[name="sa-holiday-style"]:checked');
+        const holStyle = styleChecked ? styleChecked.value : 'cancel_extend';
+        payload.action = holStyle === 'cancel_extend' ? 'cancel_extend' : 'holiday_shift';
+        payload.extendMakeup = !!((document.getElementById('sa-extend-makeup') || {}).checked);
         payload.shiftCount = Math.max(1, Math.min(10, parseInt((document.getElementById('sa-shift-count') || {}).value, 10) || 1));
         payload.overrideNote = ((document.getElementById('sa-note-holiday') || {}).value || '').trim();
       } else if (mode === 'toggle_unlock') {
@@ -4326,6 +4760,11 @@
     },
 
     renderClassesTable() {
+      this.updateActiveClassesSidebarBadge();
+      if (this.state.currentPage === 'class-summary') {
+        this.populateClassSummaryTeacherFilter();
+        this.renderClassSummary();
+      }
       const tbody = document.getElementById('classes-tbody');
       if (!tbody) return;
       const q = ((document.getElementById('class-search') || {}).value || '').trim().toLowerCase();
@@ -4357,7 +4796,7 @@
         .map((c) => {
           const isActive = String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE';
           const courseMeta = [
-            c.Course ? `Khóa ${c.Course}` : '',
+            this.formatCourseLabel(c.Course),
             `${c.TotalSessions || 16} buổi`,
             c.OpeningDate || '',
             c.CourseBook || '',
@@ -4383,7 +4822,10 @@
                 <i class="bi bi-clock"></i> ${this.escapeHtml(c.Schedule || 'Chưa có lịch')} • <i class="bi bi-door-open"></i> ${this.escapeHtml(c.Room || '—')}
               </div>
             </td>
-            <td><i class="bi bi-person" style="color: var(--hk-muted); margin-right: 4px;"></i>${this.escapeHtml(c.TeacherName)}</td>
+            <td>
+              <i class="bi ${c.TeacherMode === 'MULTI' ? 'bi-people-fill' : 'bi-person'}" style="color: ${c.TeacherMode === 'MULTI' ? 'var(--hk-brand-700)' : 'var(--hk-muted)'}; margin-right: 4px;"></i>${this.escapeHtml(c.TeacherName)}
+              ${c.TeacherMode === 'MULTI' ? '<span class="badge-hk badge-hk--info" style="margin-left: 4px; font-size: 10.5px;">Nhiều GV</span>' : ''}
+            </td>
             <td class="hk-col-mobile-hide">${this.renderScheduleChipsHtml(c.Schedule)}</td>
             <td class="hk-col-mobile-hide">${this.escapeHtml(c.Room || '—')}</td>
             <td><span class="badge-hk badge-hk--brand">${c.StudentCount} HV</span></td>
@@ -4401,7 +4843,10 @@
                   ? `
                 ${
                   isActive
-                    ? `<button type="button" class="btn-hk-outline btn-sm" style="color: var(--hk-brand-700);" title="Tạo khóa tiếp theo và chuyển toàn bộ học viên đang học sang khóa mới" onclick="App.openPromoteClassModal('${this.escapeHtml(c.ClassID)}')">
+                    ? `<button type="button" class="btn-hk-outline btn-sm" title="Gia hạn nối tiếp thêm buổi hoặc mở buổi tăng cường" onclick="App.openExtendClassModal('${this.escapeHtml(c.ClassID)}')">
+                  <i class="bi bi-calendar-plus"></i> Gia hạn
+                </button>
+                <button type="button" class="btn-hk-outline btn-sm" style="color: var(--hk-brand-700);" title="Tạo khóa tiếp theo và chuyển toàn bộ học viên đang học sang khóa mới" onclick="App.openPromoteClassModal('${this.escapeHtml(c.ClassID)}')">
                   <i class="bi bi-arrow-up-circle"></i> Lên khóa
                 </button>`
                     : ''
@@ -4470,16 +4915,18 @@
         document.getElementById('cf-sessions').value = cls.TotalSessions || 16;
         document.getElementById('cf-status').value = String(cls.Status || 'ACTIVE').toUpperCase();
         document.getElementById('cf-prepared').value = cls.PreparedBy || '';
-        this.initClassFormScheduleInputs('cf', cls.Schedule || '', cls.OpeningDate || '', cls.TotalSessions || 16);
         await this.populateClassTeacherOptions(cls.TeacherID || '');
+        this.setClassFormTeacherMode('cf', cls.TeacherMode || 'SINGLE', cls.DayTeachers || {});
+        this.initClassFormScheduleInputs('cf', cls.Schedule || '', cls.OpeningDate || '', cls.TotalSessions || 16);
       } else {
         titleEl.textContent = 'Thêm lớp học mới';
         btn.textContent = 'Tạo lớp học';
         document.getElementById('cf-classid').value = '';
         document.getElementById('cf-sessions').value = 16;
         document.getElementById('cf-status').value = 'ACTIVE';
-        this.initClassFormScheduleInputs('cf', '', this.getServerToday().iso, 16);
         await this.populateClassTeacherOptions('');
+        this.setClassFormTeacherMode('cf', 'SINGLE', {});
+        this.initClassFormScheduleInputs('cf', '', this.getServerToday().iso, 16);
       }
 
       document.getElementById('modal-class-form').classList.remove('hidden');
@@ -4506,7 +4953,7 @@
 
       document.getElementById('pc-source-id').value = cls.ClassID;
       document.getElementById('pc-source-name').textContent =
-        cls.ClassName + (cls.Course ? ` (Khóa ${cls.Course})` : '');
+        cls.ClassName + (cls.Course ? ` (${this.formatCourseLabel(cls.Course)})` : '');
       document.getElementById('pc-classname').value = cls.ClassName || '';
 
       const oldCourseNum = parseInt(String(cls.Course || '').trim(), 10);
@@ -4515,9 +4962,10 @@
       document.getElementById('pc-book').value = cls.CourseBook || '';
       document.getElementById('pc-sessions').value = cls.TotalSessions || 16;
       document.getElementById('pc-close-old').checked = true;
+      await this.populateClassTeacherOptions(cls.TeacherID || '', 'pc-teacher');
+      this.setClassFormTeacherMode('pc', cls.TeacherMode || 'SINGLE', cls.DayTeachers || {});
       this.initClassFormScheduleInputs('pc', cls.Schedule || '', '', cls.TotalSessions || 16);
 
-      await this.populateClassTeacherOptions(cls.TeacherID || '', 'pc-teacher');
       document.getElementById('modal-promote-class').classList.remove('hidden');
       setTimeout(() => document.getElementById('pc-course').focus(), 50);
     },
@@ -4541,11 +4989,20 @@
         return;
       }
 
+      const tCfg = this.collectClassFormDayTeachers('pc', preview.selectedDays);
+      if (tCfg.error) {
+        errTxt.textContent = tCfg.error;
+        errBox.classList.remove('hidden');
+        return;
+      }
+
       const payload = {
         SourceClassID: document.getElementById('pc-source-id').value.trim(),
         ClassName: document.getElementById('pc-classname').value.trim(),
         Course: document.getElementById('pc-course').value.trim(),
         TeacherID: document.getElementById('pc-teacher').value,
+        TeacherMode: tCfg.mode,
+        DayTeachers: tCfg.dayTeachers,
         Room: document.getElementById('pc-room').value.trim(),
         Schedule: preview.scheduleCombined,
         DayTimes: preview.dayTimes,
@@ -4598,12 +5055,21 @@
         return;
       }
 
+      const tCfg = this.collectClassFormDayTeachers('cf', preview.selectedDays);
+      if (tCfg.error) {
+        errTxt.textContent = tCfg.error;
+        errBox.classList.remove('hidden');
+        return;
+      }
+
       const classId = document.getElementById('cf-classid').value.trim();
       const payload = {
         ClassID: classId,
         ClassName: document.getElementById('cf-classname').value.trim(),
         Course: document.getElementById('cf-course').value.trim(),
         TeacherID: document.getElementById('cf-teacher').value,
+        TeacherMode: tCfg.mode,
+        DayTeachers: tCfg.dayTeachers,
         Room: document.getElementById('cf-room').value.trim(),
         Schedule: preview.scheduleCombined,
         DayTimes: preview.dayTimes,
@@ -5932,10 +6398,10 @@
           sumThead.innerHTML = `
             <tr>
               <th>Giáo viên</th>
-              <th class="hk-col-mobile-hide">Lớp đang phụ trách</th>
-              <th>Số buổi dạy</th>
-              <th>Tổng giờ dạy</th>
-              <th class="hk-col-mobile-hide">Buổi gần nhất</th>
+              <th class="hk-col-mobile-hide">Lớp đã dạy trong kỳ</th>
+              <th>Dạy chính / Dạy thế</th>
+              <th>Tổng buổi</th>
+              <th>Tổng giờ</th>
               <th class="no-print" style="text-align: right;">Chi tiết</th>
             </tr>`;
         }
@@ -5950,11 +6416,14 @@
                 const breakdownHtml = (t.ClassesBreakdown || [])
                   .map(
                     (cb) =>
-                      `<span class="schedule-slot-chip"><strong>${this.escapeHtml(cb.ClassName)}</strong> ${cb.SessionsTaught}/${cb.TotalCourseSessions}b</span>`
+                      `<span class="schedule-slot-chip"><strong>${this.escapeHtml(cb.ClassName)}</strong> ${cb.SessionsTaught}b${cb.SubstituteSessions ? ` (${cb.SubstituteSessions} thế)` : ''}</span>`
                   )
                   .join('');
                 const fallbackClasses = (t.AssignedClassNames || []).join(', ');
                 const isSelected = curTeacherFilter === t.TeacherID;
+                const mainCnt = t.MainSessionsTaught != null ? t.MainSessionsTaught : t.SessionsTaught || 0;
+                const subCnt = t.SubstituteSessionsTaught || 0;
+                const pendCnt = t.PendingSubstituteSessions || 0;
 
                 return `
                   <tr>
@@ -5971,12 +6440,18 @@
                       ${breakdownHtml ? `<div class="schedule-chips-wrap">${breakdownHtml}</div>` : `<span class="hk-table__meta">${this.escapeHtml(fallbackClasses || 'Chưa phân công lớp')}</span>`}
                     </td>
                     <td>
+                      <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                        <span class="badge-hk badge-hk--info" style="font-size: 11px;">Chính: ${mainCnt}</span>
+                        ${subCnt > 0 ? `<span class="badge-hk badge-hk--warning" style="font-size: 11px;">Thế: ${subCnt}</span>` : ''}
+                        ${pendCnt > 0 ? `<span class="badge-hk badge-hk--danger" style="font-size: 11px;">Chờ duyệt: ${pendCnt}</span>` : ''}
+                      </div>
+                    </td>
+                    <td>
                       <span class="badge-hk ${t.SessionsTaught > 0 ? 'badge-hk--brand' : 'badge-hk--muted'}">
                         ${t.SessionsTaught || 0} buổi
                       </span>
                     </td>
                     <td><strong>${t.TotalHours || 0} giờ</strong></td>
-                    <td class="hk-col-mobile-hide">${this.escapeHtml(t.LastTaughtDate || '—')}</td>
                     <td class="no-print" style="text-align: right; white-space: nowrap;">
                       <button
                         type="button"
@@ -6020,7 +6495,7 @@
                   <tr>
                     <td>
                       <div class="hk-table__name">${this.escapeHtml(c.ClassName)}</div>
-                      <div class="hk-table__meta">${c.Course ? `Khóa ${this.escapeHtml(c.Course)} • ` : ''}${c.StudentCount || 0} học viên • ${this.escapeHtml(c.Room || '—')}</div>
+                      <div class="hk-table__meta">${c.Course ? `${this.escapeHtml(this.formatCourseLabel(c.Course))} • ` : ''}${c.StudentCount || 0} học viên • ${this.escapeHtml(c.Room || '—')}</div>
                     </td>
                     <td class="hk-col-mobile-hide">${this.renderScheduleChipsHtml(c.Schedule)}</td>
                     <td>
@@ -6081,10 +6556,27 @@
                     : 'badge-hk--danger';
               const extraMeta = [
                 s.MarkedByName ? `ĐD: ${s.MarkedByName}` : '',
-                s.SubstituteTeacher ? `GV thay/BN: ${s.SubstituteTeacher}` : '',
+                s.IsMarkOnlyProxy ? 'Điểm danh hộ' : '',
+                s.ProxyNote ? `Lý do: ${s.ProxyNote}` : '',
+                !s.IsSubstitute && s.SubstituteTeacher ? `GV thay/BN: ${s.SubstituteTeacher}` : '',
               ]
                 .filter(Boolean)
                 .join(' • ');
+
+              const subTagHtml = s.IsExternalOnly
+                ? '<div style="margin-top: 2px;"><span class="badge-hk badge-hk--muted" style="font-size: 10.5px;">GV ngoài (không cộng GV chính)</span></div>'
+                : s.IsSubstitute
+                  ? `<div style="margin-top: 2px; display: flex; gap: 4px; flex-wrap: wrap; align-items: center;">
+                      <span class="badge-hk ${s.IsPendingApproval ? 'badge-hk--danger' : 'badge-hk--warning'}" style="font-size: 10.5px;">
+                        ${s.IsPendingApproval ? 'Chờ duyệt dạy thế' : 'Dạy thế'}${s.OriginalTeacherName ? ` thay ${this.escapeHtml(s.OriginalTeacherName)}` : ''}
+                      </span>
+                      ${
+                        isAdmin && s.IsPendingApproval
+                          ? `<button type="button" class="btn-hk btn-sm" style="padding: 1px 7px; font-size: 11px; min-height: 22px;" onclick="App.handleReviewProxySession('${this.escapeHtml(s.ClassID)}', ${s.SessionNo}, 'APPROVE_SUBSTITUTE')">Duyệt</button>`
+                          : ''
+                      }
+                    </div>`
+                  : '';
 
               return `
                 <tr>
@@ -6102,6 +6594,7 @@
                   </td>
                   <td class="${isAdmin ? '' : 'hidden'}">
                     <div style="font-size: 13px; font-weight: 600;">${this.escapeHtml(s.TeacherName)}</div>
+                    ${subTagHtml}
                   </td>
                   <td>
                     <span class="badge-hk ${rateCls}">
@@ -6435,6 +6928,62 @@
       }
       if (kDone) kDone.textContent = sum.teachersTodayDoneAll != null ? sum.teachersTodayDoneAll : 0;
 
+      // Render thẻ duyệt nhanh các buổi nhờ dạy thế / điểm danh hộ chờ Admin xác nhận
+      const proxyBox = document.getElementById('tm-proxy-review-card');
+      const pendingProxies = Array.isArray(data.pendingProxyReviews) ? data.pendingProxyReviews : [];
+      if (proxyBox) {
+        if (pendingProxies.length === 0) {
+          proxyBox.innerHTML = '';
+          proxyBox.classList.add('hidden');
+        } else {
+          const itemsHtml = pendingProxies
+            .map((p) => {
+              const modeLabel =
+                p.ProxyType === 'MARK_ONLY'
+                  ? '<span class="badge-hk badge-hk--info" style="font-size: 11px;">Điểm danh hộ</span>'
+                  : '<span class="badge-hk badge-hk--warning" style="font-size: 11px;">Nhờ dạy thế</span>';
+              const markStatus = p.IsMarked
+                ? `<span class="badge-hk badge-hk--success" style="font-size: 11px;">Đã chấm (${p.MarkedCount} HV)</span>`
+                : '<span class="badge-hk badge-hk--muted" style="font-size: 11px;">Chưa chấm</span>';
+              return `
+                <div class="proxy-review-item">
+                  <div style="min-width: 0; flex: 1;">
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                      <strong>${this.escapeHtml(p.ClassName)} • Buổi ${p.SessionNo} (${this.escapeHtml(p.DayLabel)} ${this.escapeHtml(p.DateDisplay)})</strong>
+                      ${modeLabel}
+                      ${markStatus}
+                    </div>
+                    <div style="font-size: 12.5px; color: var(--hk-text-soft); margin-top: 3px;">
+                      <strong>${this.escapeHtml(p.OriginalTeacherName)}</strong> nhờ <strong>${this.escapeHtml(p.SubstituteTeacherName)}</strong>
+                      ${p.ProxyNote ? ` • Lý do: <em>"${this.escapeHtml(p.ProxyNote)}"</em>` : ''}
+                    </div>
+                  </div>
+                  <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                    <button type="button" class="btn-hk btn-sm" onclick="App.handleReviewProxySession('${this.escapeHtml(p.ClassID)}', ${p.SessionNo}, 'APPROVE_SUBSTITUTE')">
+                      <i class="bi bi-check2-circle"></i> Duyệt dạy thế
+                    </button>
+                    <button type="button" class="btn-hk-outline btn-sm" onclick="App.handleReviewProxySession('${this.escapeHtml(p.ClassID)}', ${p.SessionNo}, 'CONVERT_MARK_ONLY')">
+                      Chuyển ĐD hộ
+                    </button>
+                    <button type="button" class="btn-soft-danger btn-sm" onclick="App.handleReviewProxySession('${this.escapeHtml(p.ClassID)}', ${p.SessionNo}, 'REJECT')">
+                      Từ chối
+                    </button>
+                  </div>
+                </div>`;
+            })
+            .join('');
+          proxyBox.innerHTML = `
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <strong style="font-size: 14px; color: #92400e;">
+                <i class="bi bi-bell-fill"></i> Yêu cầu dạy thế / điểm danh dùm chờ Quản trị viên duyệt (${pendingProxies.length})
+              </strong>
+              <span style="font-size: 12px; color: var(--hk-muted);">Bấm Duyệt để chốt cộng công dạy thế vào thống kê tháng</span>
+            </div>
+            ${itemsHtml}`;
+          proxyBox.classList.remove('hidden');
+        }
+      }
+
       const q = ((document.getElementById('tm-search') || {}).value || '').trim().toLowerCase();
       const filter = ((document.getElementById('tm-status-filter') || {}).value || 'ALL').toUpperCase();
       const allTeachers = Array.isArray(data.teachers) ? data.teachers : [];
@@ -6662,9 +7211,12 @@
                   } else if (s.state === 'cancelled') {
                     chipCls = 'tm-schip--cancelled';
                     icon = 'Nghỉ';
-                    tip += ` — Đã báo nghỉ${s.overrideNote ? ': ' + s.overrideNote : ''}`;
+                    tip += ` — ĐÃ KHÓA NGHỈ${s.overrideNote ? ': ' + s.overrideNote : ''}${s.cancelledByName ? ' • Admin xác nhận: ' + s.cancelledByName : ''}`;
                   } else {
                     tip += ' — Chưa tới ngày học';
+                  }
+                  if (s.responsibleTeacherName) {
+                    tip += ` • GV: ${s.responsibleTeacherName}`;
                   }
                   return `
                     <span class="tm-schip ${chipCls}" title="${this.escapeHtml(tip)}">
@@ -6680,7 +7232,7 @@
                     <div>
                       <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                         <strong style="font-size: 15px; color: var(--hk-brand-900);">${this.escapeHtml(c.ClassName)}</strong>
-                        ${c.Course ? `<span class="badge-hk badge-hk--muted" style="font-size: 11px;">Khóa ${this.escapeHtml(c.Course)}</span>` : ''}
+                        ${c.Course ? `<span class="badge-hk badge-hk--muted" style="font-size: 11px;">${this.escapeHtml(this.formatCourseLabel(c.Course))}</span>` : ''}
                         <span class="badge-hk ${badgeCls}" style="font-size: 11.5px;">${badgeIcon} ${this.escapeHtml(c.StatusLabel)}</span>
                       </div>
                       <div style="font-size: 12px; color: var(--hk-muted); margin-top: 4px;">
@@ -6752,6 +7304,1135 @@
         </div>
         ${redAlertHtml}
         ${classesHtml}`;
+    },
+
+    /* ============================================================================
+     * DẠY THẾ & ĐIỂM DANH DÙM 2 CHIỀU (GV A -> GV B -> ADMIN DUYỆT)
+     * ============================================================================ */
+    renderDelegatedBanner() {
+      const box = document.getElementById('att-delegated-banner');
+      if (!box) return;
+      const toMe = Array.isArray(this.state.delegatedToMe) ? this.state.delegatedToMe : [];
+      const byMe = Array.isArray(this.state.delegatedByMe) ? this.state.delegatedByMe : [];
+      if (toMe.length === 0 && byMe.length === 0) {
+        box.innerHTML = '';
+        box.classList.add('hidden');
+        return;
+      }
+
+      const incomingHtml = toMe
+        .map((item) => {
+          const isMarkOnly = item.ProxyType === 'MARK_ONLY';
+          const badge = isMarkOnly
+            ? '<span class="badge-hk badge-hk--info" style="font-size: 11px;">Nhờ điểm danh hộ</span>'
+            : '<span class="badge-hk badge-hk--warning" style="font-size: 11px;">Nhờ dạy thế &amp; điểm danh</span>';
+          const statusTag = item.IsMarked
+            ? `<span class="badge-hk badge-hk--success" style="font-size: 11px;">Đã chấm${item.ProxyStatus === 'PENDING' ? ' • Chờ Admin duyệt' : ''}</span>`
+            : item.IsToday
+              ? '<span class="badge-hk badge-hk--danger" style="font-size: 11px;">Hôm nay</span>'
+              : '';
+          return `
+            <div class="att-delegated-card">
+              <div style="min-width: 0; flex: 1;">
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <strong style="color: #92400e;"><i class="bi bi-person-plus-fill"></i> ${this.escapeHtml(item.OriginalTeacherName || 'Đồng nghiệp')} nhờ bạn: ${this.escapeHtml(item.ClassName)} • Buổi ${item.SessionNo} (${this.escapeHtml(item.DayLabel)} ${this.escapeHtml(item.DateDisplay)})</strong>
+                  ${badge}
+                  ${statusTag}
+                </div>
+                <div style="font-size: 12.5px; color: var(--hk-text-soft); margin-top: 3px;">
+                  ${item.TimeRange ? `Giờ: <strong>${this.escapeHtml(item.TimeRange)}</strong> • ` : ''}${item.Room ? `Phòng: ${this.escapeHtml(item.Room)} • ` : ''}${item.ProxyNote ? `Lý do: <em>"${this.escapeHtml(item.ProxyNote)}"</em>` : ''}
+                </div>
+              </div>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn-hk btn-sm" onclick="App.openDelegatedSession('${this.escapeHtml(item.ClassID)}', ${item.SessionNo})">
+                  <i class="bi bi-calendar2-check"></i> ${item.IsMarked ? 'Xem buổi' : 'Nhận & Điểm danh'}
+                </button>
+                ${
+                  !item.IsMarked
+                    ? `<button type="button" class="btn-soft-danger btn-sm" onclick="App.handleRejectDelegation('${this.escapeHtml(item.ClassID)}', ${item.SessionNo})">Từ chối</button>`
+                    : ''
+                }
+              </div>
+            </div>`;
+        })
+        .join('');
+
+      const sentHtml = byMe
+        .map((item) => {
+          const stTxt = item.IsMarked
+            ? item.ProxyStatus === 'APPROVED'
+              ? 'Đã chấm & Admin đã duyệt'
+              : 'Đã chấm • Chờ Admin duyệt'
+            : 'Đang chờ đồng nghiệp chấm';
+          return `
+            <div class="att-delegated-card att-delegated-card--sent">
+              <div style="min-width: 0; flex: 1; font-size: 13px;">
+                <strong style="color: #0369a1;"><i class="bi bi-send-check"></i> Bạn đã nhờ ${this.escapeHtml(item.SubstituteTeacherName)}</strong>
+                ${item.ProxyType === 'MARK_ONLY' ? 'điểm danh hộ' : 'dạy thế'}
+                <strong>${this.escapeHtml(item.ClassName)} • Buổi ${item.SessionNo} (${this.escapeHtml(item.DateDisplay)})</strong>
+                <span class="badge-hk badge-hk--muted" style="margin-left: 6px; font-size: 11px;">${stTxt}</span>
+              </div>
+              ${
+                !item.IsMarked
+                  ? `<button type="button" class="btn-hk-outline btn-sm" onclick="App.withdrawDelegationQuick('${this.escapeHtml(item.ClassID)}', ${item.SessionNo})">Thu hồi lời nhờ</button>`
+                  : ''
+              }
+            </div>`;
+        })
+        .join('');
+
+      box.innerHTML = incomingHtml + sentHtml;
+      box.classList.remove('hidden');
+    },
+
+    async openDelegatedSession(classId, sessionNo) {
+      if (!classId) return;
+      this.state.selectedSessionNo = parseInt(sessionNo, 10) || 1;
+      await this.openClassAttendance(classId);
+      if (this.state.attViewMode === 'single') {
+        this.selectSingleSession(this.state.selectedSessionNo);
+      }
+    },
+
+    async handleRejectDelegation(classId, sessionNo) {
+      if (!confirm(`Từ chối lời nhờ dạy thế Buổi ${sessionNo} và trả lại cho giáo viên phụ trách?`)) return;
+      try {
+        const res = await Api.call('apiRespondDelegation', this.state.token, {
+          classId: classId,
+          sessionNo: sessionNo,
+        });
+        if (res && res.ok) {
+          this.toast((res.data && res.data.message) || 'Đã từ chối lời nhờ.', 'info');
+          await this.refreshFullWorkspaceAfterOps();
+        } else {
+          this.toast((res && res.error) || 'Không thể từ chối lời nhờ.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi kết nối: ' + err.message, 'danger');
+      }
+    },
+
+    async withdrawDelegationQuick(classId, sessionNo) {
+      if (!confirm(`Thu hồi lời nhờ dạy thế Buổi ${sessionNo} để bạn tự phụ trách lại?`)) return;
+      try {
+        const res = await Api.call('apiDelegateSession', this.state.token, {
+          classId: classId,
+          sessionNo: sessionNo,
+          action: 'withdraw',
+        });
+        if (res && res.ok) {
+          this.toast((res.data && res.data.message) || 'Đã thu hồi lời nhờ.', 'success');
+          await this.refreshFullWorkspaceAfterOps();
+        } else {
+          this.toast((res && res.error) || 'Không thể thu hồi.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi kết nối: ' + err.message, 'danger');
+      }
+    },
+
+    async refreshFullWorkspaceAfterOps() {
+      try {
+        const bootRes = await Api.call('apiBootstrap', this.state.token);
+        if (bootRes && bootRes.ok && bootRes.data && bootRes.data.workspace) {
+          this.applyWorkspaceData(bootRes.data.workspace, false);
+          this.saveWorkspaceSnapshot(bootRes.data.workspace);
+          return;
+        }
+      } catch (_e) {}
+      await this.reloadCurrentAttendanceAfterOps();
+    },
+
+    openDelegateSessionModal(presetSessionNo) {
+      const g = this.state.gridData;
+      if (!g || !g.classInfo) {
+        this.toast('Vui lòng chọn một lớp học trước.', 'warning');
+        return;
+      }
+      if (this.isCurrentGridClassClosed()) {
+        this.toast('Lớp học đã đóng sổ.', 'warning');
+        return;
+      }
+      if (g.isDelegatedOnly) {
+        this.toast('Bạn đang là người được nhờ dạy thế lớp này nên không thể chuyển tiếp cho người khác.', 'warning');
+        return;
+      }
+
+      const isAdmin = this.state.user && String(this.state.user.Role || '').toUpperCase() === 'ADMIN';
+      const curUid = (this.state.user && String(this.state.user.UserID || '').trim()) || '';
+      const todayIso = this.getServerToday().iso;
+      const total = g.totalSessions || 16;
+      const sessions = g.sessions || {};
+      const students = g.students || [];
+
+      const eligible = [];
+      for (let s = 1; s <= total; s++) {
+        const so = sessions[s];
+        if (!so || so.isCancelled) continue;
+        const hasMarks = students.some((st) => st.marks && st.marks[s]);
+        if (hasMarks) continue;
+        if (so.isoDate && so.isoDate < todayIso && !so.allowUnlock) continue;
+        const origTid = String(so.originalTeacherId || so.assignedTeacherId || '').trim();
+        if (!isAdmin && origTid && origTid !== curUid) continue;
+        eligible.push(so);
+      }
+
+      if (eligible.length === 0) {
+        this.toast('Không có buổi học hôm nay hoặc sắp tới nào của bạn chưa điểm danh để gửi nhờ.', 'info');
+        return;
+      }
+
+      const sel = document.getElementById('ds-session-select');
+      if (sel) {
+        sel.innerHTML = eligible
+          .map((so) => {
+            const tag = so.substituteTeacherId && so.proxyStatus !== 'REJECTED'
+              ? ` [Đang nhờ: ${so.substituteTeacherName}]`
+              : so.isoDate === todayIso
+                ? ' [Hôm nay]'
+                : '';
+            return `<option value="${so.sessionNo}">Buổi ${so.sessionNo} — ${this.escapeHtml(so.dayLabel || '')} ${this.escapeHtml(this.formatIsoToVnDate(so.isoDate) || so.date || '')}${so.timeRange ? ' (' + this.escapeHtml(so.timeRange) + ')' : ''}${this.escapeHtml(tag)}</option>`;
+          })
+          .join('');
+        const target =
+          presetSessionNo && eligible.some((x) => x.sessionNo === parseInt(presetSessionNo, 10))
+            ? String(presetSessionNo)
+            : String(eligible[0].sessionNo);
+        sel.value = target;
+      }
+
+      const subSel = document.getElementById('ds-sub-teacher');
+      if (subSel) {
+        const staff = this.getActiveTeachersList().filter((u) => String(u.UserID) !== curUid);
+        subSel.innerHTML =
+          '<option value="">-- Chọn giáo viên được nhờ --</option>' +
+          staff
+            .map((u) => `<option value="${this.escapeHtml(u.UserID)}">${this.escapeHtml(u.FullName)}${u.Position ? ' (' + this.escapeHtml(u.Position) + ')' : ''}</option>`)
+            .join('');
+      }
+
+      document.getElementById('ds-error').classList.add('hidden');
+      this.handleDelegateSessionChange(sel ? sel.value : String(eligible[0].sessionNo));
+      document.getElementById('modal-delegate-session').classList.remove('hidden');
+    },
+
+    closeDelegateSessionModal() {
+      const m = document.getElementById('modal-delegate-session');
+      if (m) m.classList.add('hidden');
+    },
+
+    handleDelegateBackdropClose(event) {
+      if (event.target.id === 'modal-delegate-session') this.closeDelegateSessionModal();
+    },
+
+    handleDelegateSessionChange(sessionVal) {
+      const g = this.state.gridData;
+      if (!g) return;
+      const sno = parseInt(sessionVal, 10) || 1;
+      const so = (g.sessions && g.sessions[sno]) || {};
+      const curBox = document.getElementById('ds-current-box');
+      const withdrawBtn = document.getElementById('ds-withdraw-btn');
+      const subSel = document.getElementById('ds-sub-teacher');
+      const noteEl = document.getElementById('ds-note');
+
+      const hasDelegated = !!(so.substituteTeacherId && so.proxyStatus !== 'REJECTED');
+      if (curBox) {
+        if (hasDelegated) {
+          curBox.innerHTML = `<div class="sa-info-box">Buổi <strong>${sno}</strong> hiện đang gửi nhờ <strong>${this.escapeHtml(so.substituteTeacherName)}</strong> (${so.proxyType === 'MARK_ONLY' ? 'Điểm danh hộ' : 'Dạy thế'})${so.proxyNote ? ` • Lý do: <em>${this.escapeHtml(so.proxyNote)}</em>` : ''}.</div>`;
+          curBox.classList.remove('hidden');
+        } else {
+          curBox.innerHTML = '';
+          curBox.classList.add('hidden');
+        }
+      }
+      if (withdrawBtn) withdrawBtn.classList.toggle('hidden', !hasDelegated);
+      if (subSel) subSel.value = hasDelegated ? so.substituteTeacherId : '';
+      if (noteEl) noteEl.value = hasDelegated ? (so.proxyNote || '') : '';
+      document.querySelectorAll('input[name="ds-proxy-type"]').forEach((r) => {
+        r.checked = r.value === (so.proxyType === 'MARK_ONLY' ? 'MARK_ONLY' : 'SUBSTITUTE');
+      });
+    },
+
+    async handleSubmitDelegateSession(event) {
+      event.preventDefault();
+      const classId = this.state.selectedClassId;
+      const sno = parseInt((document.getElementById('ds-session-select') || {}).value, 10) || 0;
+      const subId = ((document.getElementById('ds-sub-teacher') || {}).value || '').trim();
+      const typeChecked = document.querySelector('input[name="ds-proxy-type"]:checked');
+      const proxyType = typeChecked ? typeChecked.value : 'SUBSTITUTE';
+      const note = ((document.getElementById('ds-note') || {}).value || '').trim();
+      const errBox = document.getElementById('ds-error');
+      const errTxt = document.getElementById('ds-error-text');
+      const btn = document.getElementById('ds-submit-btn');
+      errBox.classList.add('hidden');
+
+      if (!classId || !sno || !subId || !note) {
+        errTxt.textContent = 'Vui lòng chọn giáo viên được nhờ và nhập đầy đủ lý do.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Đang gửi...';
+      try {
+        const res = await Api.call('apiDelegateSession', this.state.token, {
+          classId: classId,
+          sessionNo: sno,
+          action: 'delegate',
+          substituteTeacherId: subId,
+          proxyType: proxyType,
+          note: note,
+        });
+        if (res && res.ok) {
+          this.closeDelegateSessionModal();
+          this.toast((res.data && res.data.message) || 'Đã gửi nhờ dạy thế thành công!', 'success');
+          await this.refreshFullWorkspaceAfterOps();
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể gửi nhờ dạy thế.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Gửi nhờ dạy thế';
+      }
+    },
+
+    async handleWithdrawDelegateSession() {
+      const classId = this.state.selectedClassId;
+      const sno = parseInt((document.getElementById('ds-session-select') || {}).value, 10) || 0;
+      if (!classId || !sno) return;
+      this.closeDelegateSessionModal();
+      await this.withdrawDelegationQuick(classId, sno);
+    },
+
+    async handleReviewProxySession(classId, sessionNo, decision) {
+      const labels = {
+        APPROVE_SUBSTITUTE: 'Duyệt tính công DẠY THẾ buổi này cho giáo viên dạy thay?',
+        CONVERT_MARK_ONLY: 'Chuyển buổi này sang ĐIỂM DANH HỘ (tính công về cho giáo viên chính)?',
+        REJECT: 'Từ chối yêu cầu dạy thế và trả công về giáo viên chính?',
+      };
+      if (!confirm(labels[decision] || 'Xác nhận thao tác duyệt?')) return;
+      try {
+        const res = await Api.call('apiReviewProxySession', this.state.token, {
+          classId: classId,
+          sessionNo: sessionNo,
+          decision: decision,
+        });
+        if (res && res.ok) {
+          this.invalidateAfterScheduleChange(classId);
+          this.toast((res.data && res.data.message) || 'Đã duyệt thành công!', 'success');
+          await this.refreshFullWorkspaceAfterOps();
+        } else {
+          this.toast((res && res.error) || 'Không thể duyệt yêu cầu.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi kết nối: ' + err.message, 'danger');
+      }
+    },
+
+    /* ============================================================================
+     * GIA HẠN KHÓA HỌC & THÊM BUỔI DẠY (CHỈ ADMIN)
+     * ============================================================================ */
+    async openExtendClassModal(classId) {
+      const cid = String(classId || this.state.selectedClassId || '').trim();
+      const cls = (this.state.classes || []).find((c) => String(c.ClassID) === cid);
+      if (!cls) {
+        this.toast('Vui lòng chọn một lớp học trước.', 'warning');
+        return;
+      }
+      if (String(cls.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+        this.toast('Lớp đã đóng sổ — hãy mở lại hoặc dùng Lên khóa mới.', 'warning');
+        return;
+      }
+
+      document.getElementById('ec-error').classList.add('hidden');
+      document.getElementById('ec-classid').value = cid;
+      document.getElementById('ec-title').textContent = `Gia hạn / Thêm buổi • ${cls.ClassName}`;
+      document.getElementById('ec-add-count').value = '4';
+      document.getElementById('ec-note-extend').value = '';
+      document.getElementById('ec-single-date').value = this.getServerToday().iso;
+      document.getElementById('ec-single-start').value = '';
+      document.getElementById('ec-single-end').value = '';
+      document.getElementById('ec-note-single').value = '';
+      document.getElementById('ec-single-unlock').checked = false;
+
+      await this.populateClassTeacherOptions(cls.TeacherID || '', 'ec-single-teacher');
+
+      const summaryEl = document.getElementById('ec-class-summary');
+      if (summaryEl) {
+        summaryEl.innerHTML = `
+          <div><strong>${this.escapeHtml(cls.ClassName)}</strong> • Hiện có <strong>${cls.TotalSessions || 16} buổi</strong> (${this.escapeHtml(cls.OpeningDate || 'Chưa có lịch')})</div>
+          <div style="font-size: 12px; color: var(--hk-muted); margin-top: 2px;">Lịch cố định: ${this.escapeHtml(cls.Schedule || '—')} • GV: ${this.escapeHtml(cls.TeacherName || '—')}</div>`;
+      }
+
+      this.setExtendClassMode('extend');
+      document.getElementById('modal-extend-class').classList.remove('hidden');
+    },
+
+    closeExtendClassModal() {
+      const m = document.getElementById('modal-extend-class');
+      if (m) m.classList.add('hidden');
+    },
+
+    handleExtendClassBackdropClose(event) {
+      if (event.target.id === 'modal-extend-class') this.closeExtendClassModal();
+    },
+
+    setExtendClassMode(mode) {
+      const m = mode === 'single' ? 'single' : 'extend';
+      document.getElementById('ec-mode').value = m;
+      document.querySelectorAll('#modal-extend-class [data-ec-mode]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.ecMode === m);
+      });
+      document.getElementById('ec-panel-extend').classList.toggle('hidden', m !== 'extend');
+      document.getElementById('ec-panel-single').classList.toggle('hidden', m !== 'single');
+      this.updateExtendClassPreview();
+    },
+
+    setExtendAddCount(val) {
+      const cid = (document.getElementById('ec-classid') || {}).value;
+      const cls = (this.state.classes || []).find((c) => String(c.ClassID) === String(cid));
+      const perWeek = (cls && parseInt(cls.SessionsPerWeek, 10)) || 2;
+      const count = val === 'month' ? perWeek * 4 : parseInt(val, 10) || 1;
+      const el = document.getElementById('ec-add-count');
+      if (el) el.value = String(count);
+      this.updateExtendClassPreview();
+    },
+
+    updateExtendClassPreview() {
+      const previewEl = document.getElementById('ec-preview');
+      const cid = (document.getElementById('ec-classid') || {}).value;
+      const cls = (this.state.classes || []).find((c) => String(c.ClassID) === String(cid));
+      if (!previewEl || !cls) return;
+
+      const mode = (document.getElementById('ec-mode') || {}).value || 'extend';
+      const total = parseInt(cls.TotalSessions, 10) || 16;
+      const cachedGrid = this.state.gridCache && this.state.gridCache[cid] ? this.state.gridCache[cid].data : null;
+      const weekdays = this.parseScheduleWeekdays(cls.Schedule || '');
+      let lastEndIso = (cachedGrid && cachedGrid.openingEndIso) || '';
+      if (!lastEndIso) {
+        const gen = this.generateClassSessionSchedule(cls.OpeningDate, cls.Schedule, total);
+        lastEndIso = gen.endIso || '';
+      }
+
+      previewEl.classList.remove('schedule-preview-box--warn');
+
+      if (mode === 'single') {
+        const dateIso = ((document.getElementById('ec-single-date') || {}).value || '').trim();
+        if (!dateIso) {
+          previewEl.classList.add('schedule-preview-box--warn');
+          previewEl.innerHTML = 'Vui lòng chọn ngày dạy bổ sung.';
+          return;
+        }
+        const dow = this.getIsoWeekday(dateIso);
+        previewEl.innerHTML = `<i class="bi bi-calendar-plus-fill"></i> Sẽ mở thêm <strong>Buổi ${total + 1}</strong> vào <strong>${this.escapeHtml(this.formatWeekdayVn(dow, false))}, ${this.formatIsoToVnDate(dateIso)}</strong> (tổng khóa tăng ${total} → <strong>${total + 1} buổi</strong>).`;
+        return;
+      }
+
+      const addCount = parseInt((document.getElementById('ec-add-count') || {}).value, 10) || 0;
+      if (addCount < 1) {
+        previewEl.classList.add('schedule-preview-box--warn');
+        previewEl.innerHTML = 'Vui lòng nhập số buổi cần gia hạn (từ 1 trở lên).';
+        return;
+      }
+      if (total + addCount > 100) {
+        previewEl.classList.add('schedule-preview-box--warn');
+        previewEl.innerHTML = `Vượt tối đa 100 buổi/khóa (chỉ thêm được tối đa ${Math.max(0, 100 - total)} buổi). Hãy dùng <strong>Lên khóa mới</strong> nếu sang khóa tiếp theo.`;
+        return;
+      }
+      if (!lastEndIso || weekdays.length === 0) {
+        previewEl.classList.add('schedule-preview-box--warn');
+        previewEl.innerHTML = 'Lớp chưa đủ Ngày khai giảng và Thứ học để tự sinh lịch gia hạn.';
+        return;
+      }
+
+      const nextDates = this.generateNextScheduledDates(lastEndIso, weekdays, addCount, 0);
+      const previewItems = nextDates
+        .slice(0, 6)
+        .map((iso, i) => {
+          const dow = this.getIsoWeekday(iso);
+          return `<span class="schedule-slot-chip"><strong>B${total + 1 + i}:</strong> ${this.formatWeekdayVn(dow, true)} ${this.formatIsoToVnDate(iso)}</span>`;
+        })
+        .join('');
+      const more = nextDates.length > 6 ? ` <span class="badge-hk badge-hk--muted">+${nextDates.length - 6} buổi nữa</span>` : '';
+      const finalEnd = nextDates[nextDates.length - 1];
+      previewEl.innerHTML =
+        `<div><i class="bi bi-calendar2-check-fill"></i> Gia hạn từ <strong>${total} → ${total + addCount} buổi</strong> • Kết thúc mới: <strong>${this.formatIsoToVnDate(finalEnd)}</strong> (tự né các ngày lễ đang khóa):</div>` +
+        `<div class="schedule-chips-wrap" style="margin-top: 6px;">${previewItems}${more}</div>`;
+    },
+
+    async handleSubmitExtendClass(event) {
+      event.preventDefault();
+      const cid = (document.getElementById('ec-classid') || {}).value;
+      const mode = (document.getElementById('ec-mode') || {}).value || 'extend';
+      const errBox = document.getElementById('ec-error');
+      const errTxt = document.getElementById('ec-error-text');
+      const btn = document.getElementById('ec-submit-btn');
+      errBox.classList.add('hidden');
+
+      const payload = { classId: cid, mode: mode };
+      if (mode === 'single') {
+        payload.newDateIso = ((document.getElementById('ec-single-date') || {}).value || '').trim();
+        payload.teacherId = ((document.getElementById('ec-single-teacher') || {}).value || '').trim();
+        const stP = this.parseFlexibleTime24h((document.getElementById('ec-single-start') || {}).value, false);
+        const enP = this.parseFlexibleTime24h((document.getElementById('ec-single-end') || {}).value, false);
+        payload.startTime = stP.ok ? stP.value : '';
+        payload.endTime = enP.ok ? enP.value : '';
+        payload.overrideNote = ((document.getElementById('ec-note-single') || {}).value || '').trim();
+        payload.allowUnlock = !!((document.getElementById('ec-single-unlock') || {}).checked);
+      } else {
+        payload.addCount = parseInt((document.getElementById('ec-add-count') || {}).value, 10) || 0;
+        payload.overrideNote = ((document.getElementById('ec-note-extend') || {}).value || '').trim();
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Đang thêm buổi...';
+      try {
+        const res = await Api.call('apiExtendClassSessions', this.state.token, payload);
+        if (res && res.ok) {
+          this.closeExtendClassModal();
+          this.invalidateAfterScheduleChange(cid);
+          this.toast((res.data && res.data.message) || 'Đã gia hạn thêm buổi thành công!', 'success');
+          await this.reloadCurrentAttendanceAfterOps();
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể gia hạn khóa học.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Xác nhận thêm buổi';
+      }
+    },
+
+    /* ============================================================================
+     * KHÓA NGÀY NGHỈ LỄ / TẾT / ĐỘT XUẤT TOÀN TRUNG TÂM HOẶC CHỌN LỚP (CHỈ ADMIN)
+     * ============================================================================ */
+    openHolidayLockModal() {
+      if (!this.state.user || this.state.user.Role !== 'ADMIN') {
+        this.toast('Chỉ Quản trị viên mới có quyền khóa ngày nghỉ lễ.', 'danger');
+        return;
+      }
+      document.getElementById('hl-error').classList.add('hidden');
+      document.getElementById('hl-name').value = '';
+      const todayIso = this.getServerToday().iso;
+      document.getElementById('hl-start').value = todayIso;
+      document.getElementById('hl-end').value = todayIso;
+      document.getElementById('hl-scope').value = 'ALL';
+      document.getElementById('hl-mode').value = 'SHIFT';
+      document.getElementById('hl-classes-box').classList.add('hidden');
+      this.clearHolidayPreview();
+
+      const activeClasses = (this.state.classes || []).filter(
+        (c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+      );
+      const listEl = document.getElementById('hl-classes-list');
+      if (listEl) {
+        listEl.innerHTML = activeClasses
+          .map(
+            (c) => `
+              <label class="hl-class-opt">
+                <input type="checkbox" value="${this.escapeHtml(c.ClassID)}" checked onchange="App.clearHolidayPreview()" />
+                <span><strong>${this.escapeHtml(c.ClassName)}</strong> <small style="color: var(--hk-muted);">(${this.escapeHtml(c.Schedule || '')})</small></span>
+              </label>`
+          )
+          .join('');
+      }
+
+      this.renderHolidayLocksHistory();
+      this.loadHolidayLocks();
+      document.getElementById('modal-holiday-lock').classList.remove('hidden');
+    },
+
+    closeHolidayLockModal() {
+      const m = document.getElementById('modal-holiday-lock');
+      if (m) m.classList.add('hidden');
+    },
+
+    handleHolidayLockBackdropClose(event) {
+      if (event.target.id === 'modal-holiday-lock') this.closeHolidayLockModal();
+    },
+
+    syncHolidayEndDate() {
+      const st = (document.getElementById('hl-start') || {}).value;
+      const enEl = document.getElementById('hl-end');
+      if (enEl && st && (!enEl.value || enEl.value < st)) {
+        enEl.value = st;
+      }
+      this.clearHolidayPreview();
+    },
+
+    handleHolidayScopeChange() {
+      const scope = ((document.getElementById('hl-scope') || {}).value || 'ALL').toUpperCase();
+      document.getElementById('hl-classes-box').classList.toggle('hidden', scope !== 'SELECTED');
+      this.clearHolidayPreview();
+    },
+
+    clearHolidayPreview() {
+      this.state.holidayPreviewData = null;
+      const box = document.getElementById('hl-preview-result');
+      if (box) {
+        box.innerHTML = '';
+        box.classList.add('hidden');
+      }
+    },
+
+    collectHolidayLockPayload() {
+      const scope = ((document.getElementById('hl-scope') || {}).value || 'ALL').toUpperCase();
+      const classIds = [];
+      if (scope === 'SELECTED') {
+        document.querySelectorAll('#hl-classes-list input[type="checkbox"]:checked').forEach((cb) => {
+          classIds.push(cb.value);
+        });
+      }
+      return {
+        title: ((document.getElementById('hl-name') || {}).value || '').trim(),
+        startDate: ((document.getElementById('hl-start') || {}).value || '').trim(),
+        endDate: ((document.getElementById('hl-end') || {}).value || '').trim(),
+        scope: scope,
+        classIds: classIds,
+        mode: ((document.getElementById('hl-mode') || {}).value || 'SHIFT').toUpperCase(),
+      };
+    },
+
+    async handlePreviewHolidayLock() {
+      const errBox = document.getElementById('hl-error');
+      const errTxt = document.getElementById('hl-error-text');
+      const btn = document.getElementById('hl-preview-btn');
+      const resBox = document.getElementById('hl-preview-result');
+      errBox.classList.add('hidden');
+
+      const payload = this.collectHolidayLockPayload();
+      btn.disabled = true;
+      btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Đang tính...';
+      try {
+        const res = await Api.call('apiPreviewHolidayLock', this.state.token, payload);
+        if (res && res.ok && res.data) {
+          const d = res.data;
+          this.state.holidayPreviewData = d;
+          if (d.totalImpactedClasses === 0) {
+            resBox.innerHTML = `<div class="schedule-preview-box">Không có lớp đang mở nào có buổi học rơi vào khoảng <strong>${this.escapeHtml(d.startDisplay)} – ${this.escapeHtml(d.endDisplay)}</strong> (vẫn có thể lưu để các đợt gia hạn sau tự động né ngày lễ này).</div>`;
+          } else {
+            const rows = d.classes
+              .map(
+                (c) => `
+                  <tr>
+                    <td><strong>${this.escapeHtml(c.ClassName)}</strong></td>
+                    <td>${c.overlapCount} buổi (${this.escapeHtml(c.overlapDates.join(', '))})</td>
+                    <td>${this.escapeHtml(c.oldEndDisplay)} → <strong style="color: var(--hk-brand-700);">${this.escapeHtml(c.newEndDisplay)}</strong></td>
+                    <td><span class="badge-hk badge-hk--info" style="font-size: 11px;">${c.effectiveMode === 'CANCEL_EXTEND' ? 'Khóa NGHỈ + Nối buổi' : 'Đẩy lùi lịch'}</span></td>
+                  </tr>`
+              )
+              .join('');
+            resBox.innerHTML = `
+              <div class="schedule-preview-box" style="padding: 10px 12px;">
+                <div style="margin-bottom: 8px;"><strong>Xem trước tác động:</strong> Sẽ tự động điều chỉnh <strong>${d.totalImpactedClasses} lớp (${d.totalImpactedSessions} buổi)</strong> trong kỳ <strong>${this.escapeHtml(d.startDisplay)} – ${this.escapeHtml(d.endDisplay)}</strong>:</div>
+                <div style="overflow-x: auto;">
+                  <table class="hk-table" style="font-size: 12.5px;">
+                    <thead><tr><th>Lớp học</th><th>Buổi trùng kỳ nghỉ</th><th>Ngày kết thúc mới</th><th>Kiểu xử lý</th></tr></thead>
+                    <tbody>${rows}</tbody>
+                  </table>
+                </div>
+              </div>`;
+          }
+          resBox.classList.remove('hidden');
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể xem trước kỳ nghỉ.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-eye"></i> Xem trước các lớp bị ảnh hưởng';
+      }
+    },
+
+    async handleApplyHolidayLock(event) {
+      event.preventDefault();
+      const errBox = document.getElementById('hl-error');
+      const errTxt = document.getElementById('hl-error-text');
+      const btn = document.getElementById('hl-apply-btn');
+      errBox.classList.add('hidden');
+
+      const payload = this.collectHolidayLockPayload();
+      if (!payload.title) {
+        errTxt.textContent = 'Vui lòng nhập Tên kỳ nghỉ / Lý do khóa ngày.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      if (!confirm(`Xác nhận khóa ngày nghỉ "${payload.title}" (${this.formatIsoToVnDate(payload.startDate)} – ${this.formatIsoToVnDate(payload.endDate)}) và tự động kéo dài khóa học cho các lớp bị ảnh hưởng?`)) {
+        return;
+      }
+
+      btn.disabled = true;
+      btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Đang khóa ngày...';
+      try {
+        const res = await Api.call('apiApplyHolidayLock', this.state.token, payload);
+        if (res && res.ok) {
+          this.invalidateAfterScheduleChange('');
+          this.toast((res.data && res.data.message) || 'Đã khóa ngày nghỉ & kéo dài khóa học!', 'success');
+          this.clearHolidayPreview();
+          document.getElementById('hl-name').value = '';
+          await Promise.all([this.loadHolidayLocks(), this.refreshFullWorkspaceAfterOps()]);
+        } else {
+          errTxt.textContent = (res && res.error) || 'Không thể áp dụng khóa ngày nghỉ.';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errTxt.textContent = 'Lỗi kết nối: ' + err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-lock-fill"></i> Xác nhận khóa ngày & Kéo dài khóa';
+      }
+    },
+
+    async loadHolidayLocks() {
+      try {
+        const res = await Api.call('apiGetHolidayLocks', this.state.token);
+        if (res && res.ok) {
+          this.state.holidayLocks = res.data || [];
+          this.renderHolidayLocksHistory();
+        }
+      } catch (_e) {}
+    },
+
+    renderHolidayLocksHistory() {
+      const box = document.getElementById('hl-history-list');
+      if (!box) return;
+      const list = Array.isArray(this.state.holidayLocks) ? this.state.holidayLocks : [];
+      if (list.length === 0) {
+        box.innerHTML = '<div style="font-size: 13px; color: var(--hk-muted);">Chưa có kỳ nghỉ lễ / ngày khóa nào được tạo.</div>';
+        return;
+      }
+      box.innerHTML = list
+        .map((item) => {
+          const isActive = item.Status === 'ACTIVE';
+          return `
+            <div class="hl-history-item">
+              <div style="min-width: 0; flex: 1;">
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <strong>${this.escapeHtml(item.Title)}</strong>
+                  <span class="badge-hk ${isActive ? 'badge-hk--warning' : 'badge-hk--muted'}" style="font-size: 11px;">
+                    ${isActive ? 'Đang khóa' : 'Đã mở khóa'}
+                  </span>
+                  <span class="badge-hk badge-hk--brand" style="font-size: 11px;">${this.escapeHtml(item.DateRangeDisplay)}</span>
+                </div>
+                <div style="font-size: 12px; color: var(--hk-muted); margin-top: 3px;">
+                  ${item.Scope === 'ALL' ? 'Toàn trung tâm' : `${(item.ClassIDs || []).length} lớp chọn`} • ${item.Mode === 'CANCEL_EXTEND' ? 'Khóa cột NGHỈ + Bù cuối khóa' : 'Đẩy lùi lịch'} • ${this.escapeHtml(item.AffectedSummary || '—')} • Tạo bởi: ${this.escapeHtml(item.CreatedByName || 'Admin')}
+                </div>
+              </div>
+              ${
+                isActive
+                  ? `<button type="button" class="btn-soft-danger btn-sm" onclick="App.handleRevokeHolidayLock('${this.escapeHtml(item.LockID)}')">
+                      <i class="bi bi-unlock"></i> Mở khóa / Hoàn tác
+                    </button>`
+                  : ''
+              }
+            </div>`;
+        })
+        .join('');
+    },
+
+    async handleRevokeHolidayLock(lockId) {
+      if (!confirm('Mở khóa kỳ nghỉ này và khôi phục lịch cũ cho các lớp bị ảnh hưởng?')) return;
+      try {
+        const res = await Api.call('apiRevokeHolidayLock', this.state.token, lockId);
+        if (res && res.ok) {
+          this.invalidateAfterScheduleChange('');
+          this.toast((res.data && res.data.message) || 'Đã mở khóa kỳ nghỉ!', 'success');
+          await Promise.all([this.loadHolidayLocks(), this.refreshFullWorkspaceAfterOps()]);
+        } else {
+          this.toast((res && res.error) || 'Không thể mở khóa kỳ nghỉ.', 'danger');
+        }
+      } catch (err) {
+        this.toast('Lỗi kết nối: ' + err.message, 'danger');
+      }
+    },
+
+    /* ============================================================================
+     * MỤC QUẢN LÝ LỚP CHUNG (XEM TỔNG QUAN & THỐNG KÊ LỚP ĐANG HỌC MÀU XANH)
+     * ============================================================================ */
+    updateActiveClassesSidebarBadge() {
+      const badge = document.getElementById('sidebar-active-classes-badge');
+      if (!badge) return;
+      const activeCnt = (this.state.classes || []).filter(
+        (c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' && !c.IsDelegatedOnly
+      ).length;
+      if (activeCnt > 0) {
+        badge.textContent = String(activeCnt);
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    },
+
+    async loadClassSummary(forceRefresh) {
+      if (forceRefresh || !Array.isArray(this.state.classes) || this.state.classes.length === 0) {
+        await this.refreshFullWorkspaceAfterOps();
+      }
+      this.populateClassSummaryTeacherFilter();
+      this.renderClassSummary();
+    },
+
+    setClassSummaryFilter(filterKey) {
+      this.state.classSummaryFilter = String(filterKey || 'ALL').toUpperCase();
+      document.querySelectorAll('#cs-filter-pills [data-cs-filter]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.csFilter === this.state.classSummaryFilter);
+      });
+      this.renderClassSummary();
+    },
+
+    setClassSummaryViewMode(mode) {
+      this.state.classSummaryViewMode = mode === 'table' ? 'table' : 'cards';
+      const cBtn = document.getElementById('cs-mode-cards-btn');
+      const tBtn = document.getElementById('cs-mode-table-btn');
+      if (cBtn) cBtn.classList.toggle('is-active', this.state.classSummaryViewMode === 'cards');
+      if (tBtn) tBtn.classList.toggle('is-active', this.state.classSummaryViewMode === 'table');
+      this.renderClassSummary();
+    },
+
+    populateClassSummaryTeacherFilter() {
+      const sel = document.getElementById('cs-teacher-filter');
+      if (!sel) return;
+      const prev = sel.value || '';
+      const staff = this.getActiveTeachersList();
+      sel.innerHTML =
+        '<option value="">Tất cả giáo viên</option>' +
+        staff
+          .map((u) => `<option value="${this.escapeHtml(u.UserID)}">${this.escapeHtml(u.FullName)}</option>`)
+          .join('');
+      if (prev && staff.some((u) => String(u.UserID) === String(prev))) {
+        sel.value = prev;
+      }
+    },
+
+    computeClassSummaryEntries() {
+      const todayIso = this.getServerToday().iso;
+      const classes = (this.state.classes || []).filter((c) => !c.IsDelegatedOnly);
+
+      return classes.map((c) => {
+        const cid = String(c.ClassID || '');
+        const isActive = String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE';
+        const cached = this.state.gridCache && this.state.gridCache[cid] ? this.state.gridCache[cid].data : null;
+        const totalSessions = (cached && cached.totalSessions) || parseInt(c.TotalSessions, 10) || 16;
+        const cancelledCount = (cached && cached.cancelledCount) || 0;
+        const activeSessionsCount = Math.max(1, totalSessions - cancelledCount);
+        const sessions = (cached && cached.sessions) || {};
+        const students = (cached && cached.students) || [];
+
+        let markedSessions = 0;
+        let todaySession = null;
+        let todayPresent = 0;
+        let todayMarked = 0;
+        let nextSession = null;
+
+        for (let s = 1; s <= totalSessions; s++) {
+          const so = sessions[s];
+          if (!so || so.isCancelled) continue;
+          let sMarked = 0;
+          let sPresent = 0;
+          students.forEach((st) => {
+            const val = st.marks && st.marks[s];
+            if (val) {
+              sMarked++;
+              if (val === 'Có mặt' || val === 'Đi trễ') sPresent++;
+            }
+          });
+          if (sMarked > 0) markedSessions++;
+          if (so.isoDate === todayIso && !todaySession) {
+            todaySession = Object.assign({}, so, { isMarked: sMarked > 0, markedCount: sMarked, presentCount: sPresent });
+            todayMarked = sMarked;
+            todayPresent = sPresent;
+          } else if (so.isoDate && so.isoDate > todayIso && !nextSession) {
+            nextSession = so;
+          }
+        }
+
+        const progressPct = Math.min(100, Math.round((markedSessions / activeSessionsCount) * 100));
+        const hasToday = isActive && !!todaySession;
+        const todayDone = hasToday && todaySession.isMarked;
+        const todayMissing = hasToday && !todaySession.isMarked;
+
+        return {
+          cls: c,
+          ClassID: cid,
+          isActive: isActive,
+          totalSessions: totalSessions,
+          cancelledCount: cancelledCount,
+          activeSessionsCount: activeSessionsCount,
+          markedSessions: markedSessions,
+          progressPct: progressPct,
+          hasToday: hasToday,
+          todayDone: todayDone,
+          todayMissing: todayMissing,
+          todaySession: todaySession,
+          todayPresent: todayPresent,
+          todayMarked: todayMarked,
+          nextSession: nextSession,
+        };
+      });
+    },
+
+    renderClassSummary() {
+      const wrap = document.getElementById('cs-board-wrap');
+      if (!wrap) return;
+
+      const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
+      const allEntries = this.computeClassSummaryEntries();
+
+      const activeEntries = allEntries.filter((e) => e.isActive);
+      const closedEntries = allEntries.filter((e) => !e.isActive);
+      const todayEntries = activeEntries.filter((e) => e.hasToday);
+      const todayDoneEntries = todayEntries.filter((e) => e.todayDone);
+      const todayMissingEntries = todayEntries.filter((e) => e.todayMissing);
+      const totalActiveStudents = activeEntries.reduce((acc, e) => acc + (parseInt(e.cls.StudentCount, 10) || 0), 0);
+      const avgProgress =
+        activeEntries.length > 0
+          ? Math.round(activeEntries.reduce((acc, e) => acc + e.progressPct, 0) / activeEntries.length)
+          : 0;
+
+      // Cập nhật 4 KPI và bộ đếm pill
+      const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(val);
+      };
+      setTxt('cs-kpi-active', activeEntries.length);
+      setTxt('cs-kpi-active-hint', allEntries.length > 0 ? `Chiếm ${Math.round((activeEntries.length / allEntries.length) * 100)}% tổng số lớp` : 'Chưa có lớp học');
+      setTxt('cs-kpi-closed', closedEntries.length);
+      setTxt('cs-kpi-total-hint', `Tổng số lớp: ${allEntries.length} lớp`);
+      setTxt('cs-kpi-today', todayEntries.length);
+      setTxt(
+        'cs-kpi-today-hint',
+        todayEntries.length > 0
+          ? `Đã ĐD: ${todayDoneEntries.length}/${todayEntries.length} • Chưa ĐD: ${todayMissingEntries.length}`
+          : 'Hôm nay không có lớp nào học'
+      );
+      setTxt('cs-kpi-students', totalActiveStudents);
+      setTxt('cs-kpi-progress-hint', `Tiến độ trung bình: ${avgProgress}% khóa`);
+
+      setTxt('cs-pill-all', allEntries.length);
+      setTxt('cs-pill-active', activeEntries.length);
+      setTxt('cs-pill-today', todayEntries.length);
+      setTxt('cs-pill-missing', todayMissingEntries.length);
+      setTxt('cs-pill-closed', closedEntries.length);
+
+      // Lọc theo pill + giáo viên + tìm kiếm
+      const filter = this.state.classSummaryFilter || 'ALL';
+      const teacherId = ((document.getElementById('cs-teacher-filter') || {}).value || '').trim();
+      const q = ((document.getElementById('cs-search') || {}).value || '').trim().toLowerCase();
+
+      const filtered = allEntries
+        .filter((e) => {
+          if (filter === 'ACTIVE' && !e.isActive) return false;
+          if (filter === 'CLOSED' && e.isActive) return false;
+          if (filter === 'TODAY' && !e.hasToday) return false;
+          if (filter === 'TODAY_MISSING' && !e.todayMissing) return false;
+          if (teacherId) {
+            const assignedIds = Array.isArray(e.cls.AssignedTeacherIds)
+              ? e.cls.AssignedTeacherIds
+              : [String(e.cls.TeacherID || '')];
+            if (!assignedIds.includes(teacherId)) return false;
+          }
+          if (q) {
+            const hay = `${e.cls.ClassName || ''} ${e.cls.Course || ''} ${e.cls.TeacherName || ''} ${e.cls.Room || ''} ${e.cls.CourseBook || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          // Đang học (xanh) lên trước, lớp chưa điểm danh hôm nay ưu tiên đầu
+          if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+          if (a.todayMissing !== b.todayMissing) return a.todayMissing ? -1 : 1;
+          if (a.hasToday !== b.hasToday) return a.hasToday ? -1 : 1;
+          return String(a.cls.ClassName || '').localeCompare(String(b.cls.ClassName || ''));
+        });
+
+      setTxt('cs-result-badge', `${filtered.length} lớp`);
+
+      if (filtered.length === 0) {
+        wrap.innerHTML =
+          '<div class="hk-card"><div class="empty-state"><i class="bi bi-kanban"></i>Không có lớp học nào khớp bộ lọc đang chọn.</div></div>';
+        return;
+      }
+
+      if (this.state.classSummaryViewMode === 'table') {
+        const rowsHtml = filtered
+          .map((e) => {
+            const c = e.cls;
+            const courseTxt = this.formatCourseLabel(c.Course);
+            const todayTag = e.todayMissing
+              ? `<span class="badge-hk badge-hk--danger" style="font-size: 11px;">Chưa ĐD B${e.todaySession.sessionNo}</span>`
+              : e.todayDone
+                ? `<span class="badge-hk badge-hk--success" style="font-size: 11px;">Đã ĐD (${e.todayPresent}/${c.StudentCount || e.todayMarked})</span>`
+                : e.isActive
+                  ? '<span class="badge-hk badge-hk--muted" style="font-size: 11px;">Không có lịch</span>'
+                  : '<span class="badge-hk badge-hk--muted" style="font-size: 11px;">Đã đóng</span>';
+            return `
+              <tr style="${e.isActive ? 'border-left: 4px solid #16a34a;' : 'opacity: 0.8;'}">
+                <td>
+                  <div class="hk-table__name">${this.escapeHtml(c.ClassName)}</div>
+                  <div class="hk-table__meta">${this.escapeHtml([courseTxt, c.OpeningDate].filter(Boolean).join(' • '))}</div>
+                </td>
+                <td>
+                  <span class="cs-status-pill ${e.isActive ? 'cs-status-pill--active' : 'cs-status-pill--closed'}">
+                    <span class="cs-dot ${e.isActive ? 'cs-dot--green' : 'cs-dot--muted'}"></span>
+                    ${e.isActive ? 'Đang học' : 'Đã đóng'}
+                  </span>
+                </td>
+                <td class="hk-col-mobile-hide">${this.escapeHtml(c.TeacherName || 'Chưa phân công')}</td>
+                <td class="hk-col-mobile-hide">${this.escapeHtml(c.Room || '—')}</td>
+                <td><span class="badge-hk badge-hk--brand">${c.StudentCount || 0} HV</span></td>
+                <td>
+                  <div style="font-size: 12px; font-weight: 700;">${e.markedSessions}/${e.activeSessionsCount} buổi (${e.progressPct}%)</div>
+                  <div class="cs-progress-track" style="width: 96px; margin-top: 3px;">
+                    <div class="cs-progress-fill" style="width: ${e.progressPct}%;"></div>
+                  </div>
+                </td>
+                <td class="hk-col-mobile-hide">${todayTag}</td>
+                <td class="no-print" style="text-align: right; white-space: nowrap;">
+                  <button type="button" class="btn-hk-outline btn-sm" onclick="App.openClassAttendance('${this.escapeHtml(e.ClassID)}')">
+                    <i class="bi bi-calendar2-check"></i> Điểm danh
+                  </button>
+                  ${
+                    isAdmin && e.isActive
+                      ? `<button type="button" class="btn-hk-outline btn-sm" onclick="App.openExtendClassModal('${this.escapeHtml(e.ClassID)}')">
+                          <i class="bi bi-calendar-plus"></i> Gia hạn
+                        </button>`
+                      : ''
+                  }
+                </td>
+              </tr>`;
+          })
+          .join('');
+
+        wrap.innerHTML = `
+          <div class="table-card">
+            <div class="hk-table-wrap hk-table-wrap--mobile-compact">
+              <table class="hk-table">
+                <thead>
+                  <tr>
+                    <th>Lớp học &amp; Thời gian</th>
+                    <th>Trạng thái</th>
+                    <th class="hk-col-mobile-hide">Giáo viên</th>
+                    <th class="hk-col-mobile-hide">Phòng</th>
+                    <th>Sĩ số</th>
+                    <th>Tiến độ</th>
+                    <th class="hk-col-mobile-hide">Hôm nay</th>
+                    <th class="no-print" style="text-align: right;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>`;
+        return;
+      }
+
+      // Mặc định: Dạng thẻ tổng quan (Board Grid) với màu xanh lá rõ ràng cho lớp Đang học
+      const cardsHtml = filtered
+        .map((e) => {
+          const c = e.cls;
+          const courseTxt = this.formatCourseLabel(c.Course);
+          const subMeta = [courseTxt, c.CourseBook || ''].filter(Boolean).join(' • ');
+          let todayHtml = '';
+          if (!e.isActive) {
+            todayHtml = '<div class="cs-today-strip cs-today-strip--idle"><i class="bi bi-archive"></i> Lớp đã kết thúc / đóng sổ</div>';
+          } else if (e.todayDone) {
+            todayHtml = `<div class="cs-today-strip cs-today-strip--done"><i class="bi bi-check-circle-fill"></i> Hôm nay (Buổi ${e.todaySession.sessionNo}): Đã điểm danh (${e.todayPresent}/${c.StudentCount || e.todayMarked} có mặt)</div>`;
+          } else if (e.todayMissing) {
+            todayHtml = `<div class="cs-today-strip cs-today-strip--missing"><i class="bi bi-exclamation-triangle-fill"></i> Hôm nay (Buổi ${e.todaySession.sessionNo}${e.todaySession.timeRange ? ' • ' + this.escapeHtml(e.todaySession.timeRange) : ''}): Chưa điểm danh!</div>`;
+          } else if (e.nextSession) {
+            todayHtml = `<div class="cs-today-strip cs-today-strip--idle"><i class="bi bi-calendar-event"></i> Buổi tới: Buổi ${e.nextSession.sessionNo} (${this.escapeHtml(e.nextSession.dayLabel || '')} ${this.escapeHtml(e.nextSession.date || '')})</div>`;
+          } else {
+            todayHtml = '<div class="cs-today-strip cs-today-strip--idle"><i class="bi bi-calendar2-check"></i> Hôm nay không có lịch học</div>';
+          }
+
+          return `
+            <div class="cs-class-card ${e.isActive ? 'cs-class-card--active' : 'cs-class-card--closed'}">
+              <div class="cs-class-card__head">
+                <div style="min-width: 0;">
+                  <div class="cs-class-card__title">${this.escapeHtml(c.ClassName)}</div>
+                  ${subMeta ? `<div style="font-size: 12px; color: var(--hk-muted); margin-top: 2px;">${this.escapeHtml(subMeta)}</div>` : ''}
+                </div>
+                <span class="cs-status-pill ${e.isActive ? 'cs-status-pill--active' : 'cs-status-pill--closed'}">
+                  <span class="cs-dot ${e.isActive ? 'cs-dot--green' : 'cs-dot--muted'}"></span>
+                  ${e.isActive ? 'Đang học' : 'Đã đóng'}
+                </span>
+              </div>
+
+              <div class="cs-class-card__body">
+                <div class="cs-meta-row">
+                  <i class="bi ${c.TeacherMode === 'MULTI' ? 'bi-people-fill' : 'bi-person-fill'}"></i>
+                  <strong>${this.escapeHtml(c.TeacherName || 'Chưa phân công')}</strong>
+                  ${c.TeacherMode === 'MULTI' ? '<span class="badge-hk badge-hk--info" style="font-size: 10.5px;">Nhiều GV</span>' : ''}
+                </div>
+                <div class="cs-meta-row">
+                  <i class="bi bi-clock"></i>
+                  <span>${this.escapeHtml(c.Schedule || 'Chưa có lịch')}</span>
+                </div>
+                <div class="cs-meta-row">
+                  <i class="bi bi-door-open"></i>
+                  <span>Phòng: <strong>${this.escapeHtml(c.Room || '—')}</strong></span>
+                  <span>•</span>
+                  <i class="bi bi-people"></i>
+                  <span><strong>${c.StudentCount || 0}</strong> học viên</span>
+                </div>
+                ${
+                  c.OpeningDate
+                    ? `<div class="cs-meta-row"><i class="bi bi-calendar-range"></i><span>${this.escapeHtml(c.OpeningDate)}</span></div>`
+                    : ''
+                }
+
+                <div class="cs-progress-wrap">
+                  <div class="cs-progress-head">
+                    <span>Tiến độ khóa học${e.cancelledCount > 0 ? ` (+${e.cancelledCount} nghỉ)` : ''}</span>
+                    <strong>${e.markedSessions}/${e.activeSessionsCount} buổi (${e.progressPct}%)</strong>
+                  </div>
+                  <div class="cs-progress-track">
+                    <div class="cs-progress-fill" style="width: ${e.progressPct}%;"></div>
+                  </div>
+                </div>
+
+                ${todayHtml}
+              </div>
+
+              <div class="cs-class-card__foot no-print">
+                <button type="button" class="btn-hk btn-sm" onclick="App.openClassAttendance('${this.escapeHtml(e.ClassID)}')">
+                  <i class="bi bi-calendar2-check"></i> Điểm danh
+                </button>
+                <div style="display: flex; gap: 5px; flex-wrap: wrap;">
+                  ${
+                    isAdmin && e.isActive
+                      ? `<button type="button" class="btn-hk-outline btn-sm" onclick="App.openExtendClassModal('${this.escapeHtml(e.ClassID)}')" title="Gia hạn / Thêm buổi">
+                          <i class="bi bi-calendar-plus"></i> Gia hạn
+                        </button>`
+                      : ''
+                  }
+                  ${
+                    isAdmin
+                      ? `<button type="button" class="btn-hk-outline btn-sm" onclick="App.openClassFormModal('${this.escapeHtml(e.ClassID)}')" title="Chỉnh sửa lớp">
+                          <i class="bi bi-pencil"></i>
+                        </button>
+                        <button type="button" class="btn-hk-outline btn-sm" onclick="App.toggleClassStatus('${this.escapeHtml(e.ClassID)}')" title="${e.isActive ? 'Đóng sổ lớp' : 'Mở lại lớp'}">
+                          <i class="bi ${e.isActive ? 'bi-archive' : 'bi-arrow-counterclockwise'}"></i>
+                        </button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </div>`;
+        })
+        .join('');
+
+      wrap.innerHTML = `<div class="cs-board-grid">${cardsHtml}</div>`;
     },
 
     /* ===== SMART TOAST ===== */

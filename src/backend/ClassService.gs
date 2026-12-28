@@ -24,11 +24,16 @@ function apiGetClasses(token) {
   });
 
   let enriched = classes.map(function (c) {
+    const tMode = getClassTeacherMode_(c);
+    const dTeachers = tMode === 'MULTI' ? parseDayTeachersMap_(c.DayTeachers) : {};
     return {
       ClassID: c.ClassID,
       ClassName: c.ClassName,
       TeacherID: c.TeacherID,
-      TeacherName: userMap[String(c.TeacherID)] || c.TeacherID || 'Chưa phân công',
+      TeacherMode: tMode,
+      DayTeachers: dTeachers,
+      AssignedTeacherIds: getClassAssignedTeacherIds_(c),
+      TeacherName: getClassTeacherSummaryText_(c, userMap),
       Schedule: c.Schedule || '',
       Room: c.Room || '',
       Status: c.Status || 'ACTIVE',
@@ -56,9 +61,10 @@ function apiGetClasses(token) {
  * Chuẩn hóa & tự tính ngày kết thúc + số buổi/tuần từ Ngày khai giảng, Lịch học (hỗ trợ giờ riêng từng thứ) và Tổng số buổi.
  */
 function buildValidatedClassSchedule_(openingDateRaw, scheduleRaw, totalSessionsRaw, sessionsPerWeekRaw, dayTimesRaw) {
+  const maxSessions = APP_CONFIG.MAX_CLASS_SESSIONS || 100;
   let totalSessions = parseInt(totalSessionsRaw, 10);
   if (isNaN(totalSessions) || totalSessions < 1) totalSessions = 16;
-  if (totalSessions > 60) totalSessions = 60;
+  if (totalSessions > maxSessions) totalSessions = maxSessions;
 
   let scheduleStr = String(scheduleRaw || '').trim();
   const openingStr = String(openingDateRaw || '').trim();
@@ -207,14 +213,27 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
           overrideNote: String(r.OverrideNote || '').trim(),
           allowUnlock: String(r.AllowUnlock || '').trim().toUpperCase() === 'TRUE' ? 'TRUE' : '',
           sessionStatus: String(r.SessionStatus || '').trim().toUpperCase(),
+          substituteTeacherId: String(r.SubstituteTeacherID || '').trim(),
+          originalTeacherId: String(r.OriginalTeacherID || '').trim(),
+          proxyType: String(r.ProxyType || '').trim().toUpperCase(),
+          proxyStatus: String(r.ProxyStatus || '').trim().toUpperCase(),
+          proxyNote: String(r.ProxyNote || '').trim(),
+          proxyRequestedBy: String(r.ProxyRequestedBy || '').trim(),
+          proxyRequestedAt: String(r.ProxyRequestedAt || '').trim(),
+          proxyApprovedBy: String(r.ProxyApprovedBy || '').trim(),
+          proxyApprovedAt: String(r.ProxyApprovedAt || '').trim(),
+          cancelledBy: String(r.CancelledBy || '').trim(),
+          cancelledAt: String(r.CancelledAt || '').trim(),
+          holidayLockId: String(r.HolidayLockID || '').trim(),
         };
       }
     }
   });
 
-  // Nếu giữ override và lớp vừa tăng Tổng số buổi: tính ngày nối tiếp cho các buổi mới thêm vào cuối khóa
+  // Nếu giữ override và lớp vừa tăng Tổng số buổi: tính ngày nối tiếp cho các buổi mới thêm vào cuối khóa (tự né ngày lễ đã khóa)
   const extendedIsoBySno = {};
   if (preserveOverrides && oldTotal > 0 && totalSessions > oldTotal) {
+    const holidayDates = getActiveHolidayDateSet_(cid);
     let lastEffectiveIso = '';
     for (let s = 1; s <= oldTotal; s++) {
       const autoItem = generated.sessions[s];
@@ -225,12 +244,14 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
       }
     }
     const autoLastOld = generated.sessions[oldTotal] ? generated.sessions[oldTotal].isoDate : '';
-    if (lastEffectiveIso && autoLastOld && lastEffectiveIso > autoLastOld) {
+    const hasHolidayLock = Object.keys(holidayDates).length > 0;
+    if (lastEffectiveIso && ((autoLastOld && lastEffectiveIso > autoLastOld) || hasHolidayLock)) {
       const extraDates = generateNextScheduledDates_(
         lastEffectiveIso,
         generated.weekdays,
         totalSessions - oldTotal,
-        0
+        0,
+        holidayDates
       );
       for (let i = 0; i < extraDates.length; i++) {
         extendedIsoBySno[oldTotal + 1 + i] = extraDates[i];
@@ -253,6 +274,9 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
     let overrideNote = '';
     let allowUnlock = '';
     let sessionStatus = '';
+    let cancelledBy = '';
+    let cancelledAt = '';
+    let holidayLockId = '';
 
     if (preserveOverrides && s <= oldTotal) {
       customDateIso = prev.customDateIso && prev.customDateIso !== item.isoDate ? prev.customDateIso : '';
@@ -260,6 +284,9 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
       overrideNote = prev.overrideNote || '';
       allowUnlock = prev.allowUnlock || '';
       sessionStatus = prev.sessionStatus || '';
+      cancelledBy = prev.cancelledBy || '';
+      cancelledAt = prev.cancelledAt || '';
+      holidayLockId = prev.holidayLockId || '';
     } else if (preserveOverrides && extendedIsoBySno[s]) {
       customDateIso = extendedIsoBySno[s] !== item.isoDate ? extendedIsoBySno[s] : '';
       overrideNote = customDateIso ? 'Nối tiếp sau lịch đã đẩy' : '';
@@ -300,6 +327,18 @@ function syncClassSessionDates_(classId, generated, totalSessions, userId, optio
       OverrideNote: overrideNote,
       AllowUnlock: allowUnlock,
       SessionStatus: sessionStatus,
+      SubstituteTeacherID: prev.substituteTeacherId || '',
+      OriginalTeacherID: prev.originalTeacherId || '',
+      ProxyType: prev.proxyType || '',
+      ProxyStatus: prev.proxyStatus || '',
+      ProxyNote: prev.proxyNote || '',
+      ProxyRequestedBy: prev.proxyRequestedBy || '',
+      ProxyRequestedAt: prev.proxyRequestedAt || '',
+      ProxyApprovedBy: prev.proxyApprovedBy || '',
+      ProxyApprovedAt: prev.proxyApprovedAt || '',
+      CancelledBy: cancelledBy,
+      CancelledAt: cancelledAt,
+      HolidayLockID: holidayLockId,
     });
   }
 
@@ -385,20 +424,101 @@ function checkCanReduceTotalSessions_(classId, newTotalSessions) {
 }
 
 /**
- * Đồng bộ hai chiều: khi Admin gán hoặc đổi Giáo viên phụ trách ở trang Lớp học,
- * tự cập nhật danh sách AllowedClasses tương ứng trong bảng USERS.
+ * Chuẩn hóa cấu hình giáo viên cho lớp (1 GV cố định hoặc Nhiều GV theo từng thứ).
  */
-function syncClassTeacherToUserAllowed_(classId, oldTeacherId, newTeacherId) {
+function normalizeClassTeacherConfig_(payload, weekdays, fallbackCls) {
+  const hasMode = payload && payload.TeacherMode !== undefined;
+  const hasDayTeachers = payload && payload.DayTeachers !== undefined;
+  let teacherMode = hasMode
+    ? String(payload.TeacherMode || 'SINGLE').trim().toUpperCase()
+    : (fallbackCls ? getClassTeacherMode_(fallbackCls) : 'SINGLE');
+  if (teacherMode !== 'MULTI') teacherMode = 'SINGLE';
+
+  let primaryTeacherId =
+    payload && payload.TeacherID !== undefined
+      ? String(payload.TeacherID || '').trim()
+      : String((fallbackCls && fallbackCls.TeacherID) || '').trim();
+
+  let dayTeachersMap = {};
+  if (teacherMode === 'MULTI') {
+    const rawMap = hasDayTeachers ? payload.DayTeachers : (fallbackCls ? fallbackCls.DayTeachers : {});
+    dayTeachersMap = parseDayTeachersMap_(rawMap);
+
+    // Kiểm tra từng thứ học phải có giáo viên phụ trách (nếu trống mà có GV chính thì fallback GV chính)
+    const missingDays = [];
+    (weekdays || []).forEach(function (d) {
+      if (!dayTeachersMap[d] && primaryTeacherId) {
+        dayTeachersMap[d] = primaryTeacherId;
+      }
+      if (!dayTeachersMap[d]) {
+        missingDays.push(formatWeekdayVn_(d, false));
+      }
+    });
+    if (missingDays.length > 0) {
+      return {
+        ok: false,
+        error:
+          'Chế độ Lớp nhiều giáo viên: vui lòng chọn giáo viên phụ trách cho ' +
+          missingDays.join(', ') +
+          '.',
+      };
+    }
+    if (!primaryTeacherId && weekdays && weekdays.length > 0 && dayTeachersMap[weekdays[0]]) {
+      primaryTeacherId = dayTeachersMap[weekdays[0]];
+    }
+  }
+
+  const dayTeachersJson = teacherMode === 'MULTI' ? formatDayTeachersJson_(dayTeachersMap, weekdays) : '';
+  const fakeCls = {
+    TeacherID: primaryTeacherId,
+    TeacherMode: teacherMode,
+    DayTeachers: dayTeachersJson,
+  };
+
+  return {
+    ok: true,
+    teacherMode: teacherMode,
+    dayTeachersMap: dayTeachersMap,
+    dayTeachersJson: dayTeachersJson,
+    primaryTeacherId: primaryTeacherId,
+    assignedTeacherIds: getClassAssignedTeacherIds_(fakeCls),
+  };
+}
+
+/**
+ * Đồng bộ hai chiều cho 1 hoặc nhiều giáo viên của lớp xuống cột AllowedClasses trong bảng USERS.
+ */
+function syncClassTeachersToUserAllowed_(classId, oldTeacherIds, newTeacherIds) {
   const cid = String(classId || '').trim();
-  const oldTid = String(oldTeacherId || '').trim();
-  const newTid = String(newTeacherId || '').trim();
   if (!cid) return;
+
+  const toList = function (v) {
+    if (Array.isArray(v)) {
+      return v
+        .map(function (x) {
+          return String(x || '').trim();
+        })
+        .filter(Boolean);
+    }
+    const s = String(v || '').trim();
+    return s ? [s] : [];
+  };
+
+  const oldSet = {};
+  toList(oldTeacherIds).forEach(function (id) {
+    oldSet[id] = true;
+  });
+  const newSet = {};
+  toList(newTeacherIds).forEach(function (id) {
+    newSet[id] = true;
+  });
 
   const userSheet = getSheet_(APP_CONFIG.SHEETS.USERS);
   ensureHeaderRow_(userSheet, APP_CONFIG.HEADERS.USERS);
   const users = readTable_(APP_CONFIG.SHEETS.USERS, true);
 
-  if (oldTid && oldTid !== newTid) {
+  Object.keys(oldSet).forEach(function (oldTid) {
+    if (newSet[oldTid]) return;
     const oldUser = users.find(function (u) {
       return String(u.UserID || '').trim() === oldTid;
     });
@@ -408,9 +528,9 @@ function syncClassTeacherToUserAllowed_(classId, oldTeacherId, newTeacherId) {
       });
       updateCellByRow_(APP_CONFIG.SHEETS.USERS, oldUser._rowIndex, 'AllowedClasses', nextList.join(','));
     }
-  }
+  });
 
-  if (newTid) {
+  Object.keys(newSet).forEach(function (newTid) {
     const newUser = users.find(function (u) {
       return String(u.UserID || '').trim() === newTid;
     });
@@ -421,7 +541,11 @@ function syncClassTeacherToUserAllowed_(classId, oldTeacherId, newTeacherId) {
         updateCellByRow_(APP_CONFIG.SHEETS.USERS, newUser._rowIndex, 'AllowedClasses', curList.join(','));
       }
     }
-  }
+  });
+}
+
+function syncClassTeacherToUserAllowed_(classId, oldTeacherId, newTeacherId) {
+  syncClassTeachersToUserAllowed_(classId, oldTeacherId ? [oldTeacherId] : [], newTeacherId ? [newTeacherId] : []);
 }
 
 function apiCreateClass(token, payload) {
@@ -441,6 +565,9 @@ function apiCreateClass(token, payload) {
   );
   if (!sched.ok) return sched;
 
+  const tCfg = normalizeClassTeacherConfig_(payload, sched.generated.weekdays, null);
+  if (!tCfg.ok) return tCfg;
+
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -448,7 +575,9 @@ function apiCreateClass(token, payload) {
     const record = {
       ClassID: classId,
       ClassName: String(payload.ClassName).trim(),
-      TeacherID: String(payload.TeacherID || '').trim(),
+      TeacherID: tCfg.primaryTeacherId,
+      TeacherMode: tCfg.teacherMode,
+      DayTeachers: tCfg.dayTeachersJson,
       Schedule: sched.schedule,
       Room: String(payload.Room || '').trim(),
       Status: payload.Status || 'ACTIVE',
@@ -463,7 +592,7 @@ function apiCreateClass(token, payload) {
 
     appendRecord_(APP_CONFIG.SHEETS.CLASSES, record);
     syncClassSessionDates_(classId, sched.generated, sched.totalSessions, auth.user.UserID);
-    syncClassTeacherToUserAllowed_(classId, '', record.TeacherID);
+    syncClassTeachersToUserAllowed_(classId, [], tCfg.assignedTeacherIds);
     return { ok: true, data: record };
   } finally {
     lock.releaseLock();
@@ -510,6 +639,9 @@ function apiUpdateClassMeta(token, payload) {
     const reduceCheck = checkCanReduceTotalSessions_(classId, sched.totalSessions);
     if (!reduceCheck.ok) return reduceCheck;
 
+    const tCfg = normalizeClassTeacherConfig_(payload, sched.generated.weekdays, target);
+    if (!tCfg.ok) return tCfg;
+
     const oldStartIso = parseOpeningStartIso_(target.OpeningDate);
     const oldWeekdays = parseScheduleWeekdays_(target.Schedule);
     const newStartIso = parseOpeningStartIso_(nextOpening);
@@ -523,8 +655,12 @@ function apiUpdateClassMeta(token, payload) {
       oldTotalSessions: parseInt(target.TotalSessions, 10) || 16,
     });
 
+    const oldAssignedIds = getClassAssignedTeacherIds_(target);
     const updates = {
       ClassName: String(payload.ClassName || target.ClassName || '').trim(),
+      TeacherID: tCfg.primaryTeacherId,
+      TeacherMode: tCfg.teacherMode,
+      DayTeachers: tCfg.dayTeachersJson,
       Schedule: sched.schedule,
       Room: String(payload.Room !== undefined ? payload.Room : target.Room || '').trim(),
       Course: String(payload.Course !== undefined ? payload.Course : target.Course || '').trim(),
@@ -537,6 +673,7 @@ function apiUpdateClassMeta(token, payload) {
     };
 
     updateRowByIndex_(APP_CONFIG.SHEETS.CLASSES, target._rowIndex, updates);
+    syncClassTeachersToUserAllowed_(classId, oldAssignedIds, tCfg.assignedTeacherIds);
 
     return { ok: true, data: updates };
   } finally {
@@ -545,7 +682,7 @@ function apiUpdateClassMeta(token, payload) {
 }
 
 /**
- * Cập nhật đầy đủ lớp học (dành cho Quản trị viên — bao gồm đổi giáo viên phụ trách và trạng thái lớp).
+ * Cập nhật đầy đủ lớp học (dành cho Quản trị viên — bao gồm đổi giáo viên phụ trách, chế độ nhiều GV và trạng thái lớp).
  */
 function apiUpdateClass(token, payload) {
   const auth = requireAuth_(token, [APP_CONFIG.ROLES.ADMIN]);
@@ -585,6 +722,9 @@ function apiUpdateClass(token, payload) {
     const reduceCheck = checkCanReduceTotalSessions_(classId, sched.totalSessions);
     if (!reduceCheck.ok) return reduceCheck;
 
+    const tCfg = normalizeClassTeacherConfig_(payload, sched.generated.weekdays, target);
+    if (!tCfg.ok) return tCfg;
+
     const status = String(payload.Status || 'ACTIVE').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'ACTIVE';
 
     const oldStartIso = parseOpeningStartIso_(target.OpeningDate);
@@ -600,9 +740,12 @@ function apiUpdateClass(token, payload) {
       oldTotalSessions: parseInt(target.TotalSessions, 10) || 16,
     });
 
+    const oldAssignedIds = getClassAssignedTeacherIds_(target);
     const updates = {
       ClassName: className,
-      TeacherID: String(payload.TeacherID !== undefined ? payload.TeacherID : target.TeacherID || '').trim(),
+      TeacherID: tCfg.primaryTeacherId,
+      TeacherMode: tCfg.teacherMode,
+      DayTeachers: tCfg.dayTeachersJson,
       Schedule: sched.schedule,
       Room: String(payload.Room !== undefined ? payload.Room : target.Room || '').trim(),
       Status: status,
@@ -616,7 +759,7 @@ function apiUpdateClass(token, payload) {
     };
 
     updateRowByIndex_(APP_CONFIG.SHEETS.CLASSES, target._rowIndex, updates);
-    syncClassTeacherToUserAllowed_(classId, String(target.TeacherID || '').trim(), updates.TeacherID);
+    syncClassTeachersToUserAllowed_(classId, oldAssignedIds, tCfg.assignedTeacherIds);
 
     return { ok: true, data: updates };
   } finally {
@@ -764,11 +907,16 @@ function apiPromoteClass(token, payload) {
     );
     if (!sched.ok) return sched;
 
+    const tCfg = normalizeClassTeacherConfig_(payload, sched.generated.weekdays, sourceCls);
+    if (!tCfg.ok) return tCfg;
+
     const newClassId = generateId_('CLS');
     const newClassRecord = {
       ClassID: newClassId,
       ClassName: newClassName,
-      TeacherID: String(payload.TeacherID || sourceCls.TeacherID || '').trim(),
+      TeacherID: tCfg.primaryTeacherId,
+      TeacherMode: tCfg.teacherMode,
+      DayTeachers: tCfg.dayTeachersJson,
       Schedule: sched.schedule,
       Room: String(payload.Room !== undefined ? payload.Room : sourceCls.Room || '').trim(),
       Status: 'ACTIVE',
@@ -782,7 +930,7 @@ function apiPromoteClass(token, payload) {
     };
     appendRecord_(APP_CONFIG.SHEETS.CLASSES, newClassRecord);
     syncClassSessionDates_(newClassId, sched.generated, sched.totalSessions, auth.user.UserID);
-    syncClassTeacherToUserAllowed_(newClassId, '', newClassRecord.TeacherID);
+    syncClassTeachersToUserAllowed_(newClassId, [], tCfg.assignedTeacherIds);
 
     // Chuyển hàng loạt toàn bộ học viên Đang học từ lớp cũ sang lớp mới
     const students = readTable_(APP_CONFIG.SHEETS.STUDENTS, true);
@@ -821,6 +969,268 @@ function apiPromoteClass(token, payload) {
         newClassName: newClassName,
         movedStudents: toMove.length,
         closedOldClass: payload.CloseOldClass !== false,
+      },
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Gia hạn khóa học / Thêm buổi dạy cho lớp (chỉ dành cho Quản trị viên):
+ * - mode = 'extend': Nối tiếp addCount buổi theo thứ cố định sau ngày kết thúc thực tế hiện tại (tự né ngày lễ đang khóa).
+ * - mode = 'single': Thêm 1 buổi dạy lẻ / học bù / ôn thi tăng cường vào ngày & giờ tự chọn (có thể chỉ định GV riêng).
+ */
+function apiExtendClassSessions(token, payload) {
+  const auth = requireAuth_(token, [APP_CONFIG.ROLES.ADMIN]);
+  if (!auth.ok) return auth;
+
+  const cid = String((payload && payload.classId) || '').trim();
+  const mode = String((payload && payload.mode) || 'extend').trim().toLowerCase();
+  if (!cid) return { ok: false, error: 'Thiếu mã lớp học cần gia hạn.' };
+
+  const maxSessions = APP_CONFIG.MAX_CLASS_SESSIONS || 100;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const classRows = readTable_(APP_CONFIG.SHEETS.CLASSES, true);
+    const cls = classRows.find(function (c) {
+      return String(c.ClassID) === cid;
+    });
+    if (!cls) return { ok: false, error: 'Không tìm thấy lớp học.' };
+    if (String(cls.Status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      return { ok: false, error: 'Lớp học này đã đóng sổ — hãy mở lại lớp hoặc dùng chức năng Lên khóa mới.' };
+    }
+
+    const totalSessions = parseInt(cls.TotalSessions, 10) || 16;
+    const existingRows = readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS, true).filter(function (r) {
+      return String(r.ClassID) === cid;
+    });
+    const resolved = resolveClassSessions_(cls, existingRows);
+    if (!resolved.configured) {
+      return { ok: false, error: 'Lớp chưa cấu hình Ngày khai giảng và Thứ học — không thể gia hạn tự động.' };
+    }
+
+    const nowStr = Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+    const recordsToSave = [];
+    const addedSessions = [];
+    let nextTotalSessions = totalSessions;
+    let summaryMessage = '';
+
+    if (mode === 'single') {
+      if (totalSessions >= maxSessions) {
+        return { ok: false, error: 'Lớp đã đạt tối đa ' + maxSessions + ' buổi mỗi khóa.' };
+      }
+      const newDateIso = normalizeSessionDateIso_(payload.newDateIso);
+      if (!newDateIso) {
+        return { ok: false, error: 'Vui lòng chọn ngày dạy hợp lệ.' };
+      }
+      const startTime = String(payload.startTime || '').trim();
+      const endTime = String(payload.endTime || '').trim();
+      if ((startTime && !endTime) || (!startTime && endTime)) {
+        return { ok: false, error: 'Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ (hoặc để trống cả hai để giữ giờ mặc định).' };
+      }
+      if (startTime && endTime && endTime <= startTime) {
+        return { ok: false, error: 'Giờ kết thúc (' + endTime + ') phải sau Giờ bắt đầu (' + startTime + ').' };
+      }
+
+      const newSno = totalSessions + 1;
+      nextTotalSessions = newSno;
+      const dow = getIsoWeekday_(newDateIso);
+      let fallbackSlot = { start: '', end: '' };
+      if (resolved.dayTimes && resolved.dayTimes[dow] && (resolved.dayTimes[dow].start || resolved.dayTimes[dow].end)) {
+        fallbackSlot = resolved.dayTimes[dow];
+      } else if (resolved.weekdays && resolved.weekdays.length > 0) {
+        fallbackSlot = resolved.dayTimes[resolved.weekdays[0]] || { start: '', end: '' };
+      }
+      const defaultRange = fallbackSlot.start && fallbackSlot.end ? fallbackSlot.start + '-' + fallbackSlot.end : '';
+      const inputRange = startTime && endTime ? startTime + '-' + endTime : '';
+      const customTimeSlot = inputRange && inputRange !== defaultRange ? inputRange : '';
+      const finalRange = inputRange || defaultRange || '';
+      const finalHours = finalRange ? parseTimeSlotRange_(finalRange).durationHours : 0;
+      const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
+      const overrideNote = String(payload.overrideNote || '').trim() || ('Buổi bổ sung ngày ' + formatIsoToShortDate_(newDateIso));
+      const overrideTeacherId = String(payload.teacherId || '').trim();
+      const dayTeacherDefault =
+        resolved.teacherMode === 'MULTI' && resolved.dayTeachers && resolved.dayTeachers[dow]
+          ? resolved.dayTeachers[dow]
+          : String(cls.TeacherID || '').trim();
+      const isDifferentTeacher = !!(overrideTeacherId && overrideTeacherId !== dayTeacherDefault);
+
+      recordsToSave.push({
+        SessionKey: cid + '::S' + newSno,
+        ClassID: cid,
+        SessionNo: newSno,
+        SessionDate: "'" + formatIsoToShortDate_(newDateIso),
+        SubstituteTeacher: '',
+        UpdatedBy: auth.user.UserID,
+        UpdatedAt: nowStr,
+        TeacherID: overrideTeacherId || '',
+        TimeSlot: finalRange,
+        DurationHours: finalHours,
+        CustomDateIso: newDateIso,
+        CustomTimeSlot: customTimeSlot,
+        OverrideNote: overrideNote,
+        AllowUnlock: allowUnlock ? 'TRUE' : '',
+        SessionStatus: '',
+        SubstituteTeacherID: isDifferentTeacher ? overrideTeacherId : '',
+        OriginalTeacherID: dayTeacherDefault,
+        ProxyType: isDifferentTeacher ? 'SUBSTITUTE' : '',
+        ProxyStatus: isDifferentTeacher ? 'APPROVED' : '',
+        ProxyNote: isDifferentTeacher ? overrideNote : '',
+        ProxyRequestedBy: isDifferentTeacher ? auth.user.UserID : '',
+        ProxyRequestedAt: isDifferentTeacher ? nowStr : '',
+        ProxyApprovedBy: isDifferentTeacher ? auth.user.UserID : '',
+        ProxyApprovedAt: isDifferentTeacher ? nowStr : '',
+        CancelledBy: '',
+        CancelledAt: '',
+        HolidayLockID: '',
+      });
+      addedSessions.push({
+        sessionNo: newSno,
+        isoDate: newDateIso,
+        dateDisplay: formatIsoToVnDate_(newDateIso),
+        dayLabel: formatWeekdayVn_(dow, true),
+        timeRange: finalRange,
+      });
+      summaryMessage =
+        'Đã thêm Buổi ' +
+        newSno +
+        ' (' +
+        formatWeekdayVn_(dow, true) +
+        ' ' +
+        formatIsoToVnDate_(newDateIso) +
+        ') cho lớp ' +
+        cls.ClassName +
+        '.';
+    } else {
+      let addCount = parseInt(payload.addCount, 10);
+      if (isNaN(addCount) || addCount < 1) {
+        return { ok: false, error: 'Số buổi gia hạn phải lớn hơn hoặc bằng 1.' };
+      }
+      if (totalSessions + addCount > maxSessions) {
+        return {
+          ok: false,
+          error:
+            'Không thể vượt quá ' +
+            maxSessions +
+            ' buổi/khóa (lớp hiện có ' +
+            totalSessions +
+            ' buổi, chỉ thêm được tối đa ' +
+            Math.max(0, maxSessions - totalSessions) +
+            ' buổi). Hãy dùng chức năng Lên khóa mới nếu chuyển sang khóa tiếp theo.',
+        };
+      }
+
+      let lastEffIso = resolved.endIso || resolved.autoEndIso || '';
+      if (!lastEffIso) {
+        return { ok: false, error: 'Không xác định được ngày kết thúc hiện tại của lớp.' };
+      }
+
+      const holidayDates = getActiveHolidayDateSet_(cid);
+      const nextDates = generateNextScheduledDates_(lastEffIso, resolved.weekdays, addCount, 0, holidayDates);
+      if (nextDates.length < addCount) {
+        return { ok: false, error: 'Không thể tính đủ danh sách ngày gia hạn cho lớp.' };
+      }
+
+      const noteReason = String(payload.overrideNote || '').trim() || ('Gia hạn thêm ' + addCount + ' buổi');
+      nextTotalSessions = totalSessions + addCount;
+
+      for (let i = 0; i < addCount; i++) {
+        const newSno = totalSessions + 1 + i;
+        const newIso = nextDates[i];
+        const dow = getIsoWeekday_(newIso);
+        const daySlot = (resolved.dayTimes && resolved.dayTimes[dow]) || { start: '', end: '' };
+        const timeRange =
+          daySlot.start && daySlot.end ? daySlot.start + '-' + daySlot.end : daySlot.start || daySlot.end || '';
+        const durationHours = calcTimeRangeDurationHours_(daySlot.start, daySlot.end);
+
+        recordsToSave.push({
+          SessionKey: cid + '::S' + newSno,
+          ClassID: cid,
+          SessionNo: newSno,
+          SessionDate: "'" + formatIsoToShortDate_(newIso),
+          SubstituteTeacher: '',
+          UpdatedBy: auth.user.UserID,
+          UpdatedAt: nowStr,
+          TeacherID: '',
+          TimeSlot: timeRange,
+          DurationHours: durationHours,
+          CustomDateIso: newIso,
+          CustomTimeSlot: '',
+          OverrideNote: noteReason,
+          AllowUnlock: '',
+          SessionStatus: '',
+          SubstituteTeacherID: '',
+          OriginalTeacherID: '',
+          ProxyType: '',
+          ProxyStatus: '',
+          ProxyNote: '',
+          ProxyRequestedBy: '',
+          ProxyRequestedAt: '',
+          ProxyApprovedBy: '',
+          ProxyApprovedAt: '',
+          CancelledBy: '',
+          CancelledAt: '',
+          HolidayLockID: '',
+        });
+        addedSessions.push({
+          sessionNo: newSno,
+          isoDate: newIso,
+          dateDisplay: formatIsoToVnDate_(newIso),
+          dayLabel: formatWeekdayVn_(dow, true),
+          timeRange: timeRange,
+        });
+      }
+
+      const lastAdded = addedSessions[addedSessions.length - 1];
+      summaryMessage =
+        'Đã gia hạn thêm ' +
+        addCount +
+        ' buổi (Buổi ' +
+        (totalSessions + 1) +
+        ' → Buổi ' +
+        nextTotalSessions +
+        ') cho lớp ' +
+        cls.ClassName +
+        '. Ngày kết thúc mới: ' +
+        lastAdded.dateDisplay +
+        '.';
+    }
+
+    if (recordsToSave.length > 0) {
+      upsertRecordsBatch_(
+        APP_CONFIG.SHEETS.CLASS_SESSIONS,
+        function (r) {
+          return String(r.SessionKey || '').trim();
+        },
+        recordsToSave
+      );
+    }
+
+    updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, cls._rowIndex, 'TotalSessions', nextTotalSessions);
+    cls.TotalSessions = nextTotalSessions;
+
+    const freshSessionRows = readTable_(APP_CONFIG.SHEETS.CLASS_SESSIONS, true).filter(function (r) {
+      return String(r.ClassID) === cid;
+    });
+    const freshResolved = resolveClassSessions_(cls, freshSessionRows);
+    const stableOpeningRange =
+      freshResolved.autoStartIso && freshResolved.endIso
+        ? formatIsoToVnDate_(freshResolved.autoStartIso) + ' - ' + formatIsoToVnDate_(freshResolved.endIso)
+        : freshResolved.displayRange;
+    if (stableOpeningRange) {
+      updateCellByRow_(APP_CONFIG.SHEETS.CLASSES, cls._rowIndex, 'OpeningDate', stableOpeningRange);
+    }
+
+    return {
+      ok: true,
+      data: {
+        classId: cid,
+        totalSessions: nextTotalSessions,
+        openingDate: stableOpeningRange || freshResolved.displayRange,
+        addedSessions: addedSessions,
+        message: summaryMessage,
       },
     };
   } finally {
