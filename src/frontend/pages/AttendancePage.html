@@ -257,7 +257,7 @@
 
 <!-- Hộp thoại chỉnh sửa thông tin khóa học & số buổi -->
 <div id="modal-class-meta" class="modal-backdrop hidden" onclick="App.handleClassMetaBackdropClose(event)">
-  <div class="modal-card" style="max-width: 560px;" role="dialog" aria-modal="true" aria-labelledby="cm-title">
+  <div class="modal-card" style="max-width: 650px;" role="dialog" aria-modal="true" aria-labelledby="cm-title">
     <div class="modal-head">
       <h3 id="cm-title" class="modal-title">Thông tin khóa học &amp; phiếu điểm danh</h3>
       <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeClassMetaModal()">
@@ -449,10 +449,16 @@
         <!-- Panel 1: Đổi ngày / Học bù riêng 1 buổi -->
         <div id="sa-panel-reschedule" class="sa-panel">
           <div class="form-grid">
-            <div class="span-12">
+            <div class="span-6">
               <label class="form-label" for="sa-new-date">Ngày học mới / Ngày học bù <span style="color: var(--hk-danger);">*</span></label>
               <input id="sa-new-date" class="form-control" type="date" onchange="App.updateSessionAdjustPreview()" />
-              <div class="sa-help-text">Có thể chọn bất kỳ ngày nào trong tháng (kể cả T7, CN khác thứ học cố định).</div>
+            </div>
+            <div class="span-6">
+              <label class="form-label" for="sa-reschedule-teacher">Giáo viên phụ trách buổi này</label>
+              <select id="sa-reschedule-teacher" class="form-select" onchange="App.updateSessionAdjustPreview()"></select>
+            </div>
+            <div class="span-12">
+              <div class="sa-help-text">Có thể chọn bất kỳ ngày nào trong tuần (kể cả chen giữa các buổi đã tạo) — bảng điểm danh sẽ tự động sắp xếp cột theo đúng thứ tự ngày và giữ đúng GV của buổi gốc.</div>
             </div>
             <div class="span-6">
               <label class="form-label" for="sa-start-time">Từ giờ 24h (tùy chọn)</label>
@@ -495,7 +501,7 @@
           </div>
         </div>
 
-        <!-- Panel 2: Báo nghỉ / Khóa buổi (Đẩy lùi lịch HOẶC Khóa cột NGHỈ có xác nhận Admin + Bù cuối khóa) -->
+        <!-- Panel 2: Báo nghỉ / Khóa buổi (Đẩy lùi lịch HOẶC Khóa cột NGHỈ + Bù cuối khóa / Bù ngày tự chọn giữa tuần) -->
         <div id="sa-panel-holiday" class="sa-panel hidden">
           <div class="form-grid">
             <div class="span-12">
@@ -503,7 +509,7 @@
               <div class="teacher-mode-switch" role="group">
                 <label class="teacher-mode-opt">
                   <input type="radio" name="sa-holiday-style" value="cancel_extend" checked onchange="App.handleHolidayStyleChange()" />
-                  <span>Khóa cột NGHỈ (dấu Admin) + Bù cuối khóa</span>
+                  <span>Khóa cột NGHỈ (dấu Admin) + Tùy chọn buổi bù</span>
                 </label>
                 <label class="teacher-mode-opt">
                   <input type="radio" name="sa-holiday-style" value="holiday_shift" onchange="App.handleHolidayStyleChange()" />
@@ -516,10 +522,66 @@
               <input id="sa-shift-count" class="form-control" type="number" min="1" max="10" value="1" oninput="App.updateSessionAdjustPreview()" />
             </div>
             <div id="sa-cancel-extend-wrap" class="span-12">
-              <label class="sa-check-row">
-                <input id="sa-extend-makeup" type="checkbox" checked onchange="App.updateSessionAdjustPreview()" />
-                <span>Tự động kéo dài thêm 1 buổi bù ở cuối khóa (khuyên dùng)</span>
-              </label>
+              <label class="form-label">Phương án tạo buổi học bù</label>
+              <div style="display: flex; flex-direction: column; gap: 6px;">
+                <label class="sa-check-row">
+                  <input type="radio" name="sa-makeup-mode" value="end" checked onchange="App.handleMakeupModeChange()" />
+                  <span>Tự động kéo dài thêm 1 buổi bù ở cuối khóa (khuyên dùng)</span>
+                </label>
+                <label class="sa-check-row">
+                  <input type="radio" name="sa-makeup-mode" value="custom" onchange="App.handleMakeupModeChange()" />
+                  <span>Chèn ngay 1 buổi bù vào ngày tự chọn trong tuần (tự xếp đúng vị trí giữa khóa)</span>
+                </label>
+                <label class="sa-check-row">
+                  <input type="radio" name="sa-makeup-mode" value="none" onchange="App.handleMakeupModeChange()" />
+                  <span>Chỉ khóa cột NGHỈ (chưa tạo buổi bù ngay)</span>
+                </label>
+              </div>
+
+              <div id="sa-custom-makeup-box" class="form-grid hidden" style="margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--hk-border-strong, #cbd5e1); border-radius: 10px; background: var(--hk-surface-subtle, #f8fafc);">
+                <div class="span-6">
+                  <label class="form-label" for="sa-makeup-date">Ngày học bù trong tuần <span style="color: var(--hk-danger);">*</span></label>
+                  <input id="sa-makeup-date" class="form-control" type="date" onchange="App.updateSessionAdjustPreview()" />
+                </div>
+                <div class="span-6">
+                  <label class="form-label" for="sa-makeup-teacher">Giáo viên dạy buổi bù</label>
+                  <select id="sa-makeup-teacher" class="form-select" onchange="App.updateSessionAdjustPreview()"></select>
+                </div>
+                <div class="span-6">
+                  <label class="form-label" for="sa-makeup-start">Từ giờ 24h (tùy chọn)</label>
+                  <input
+                    id="sa-makeup-start"
+                    class="form-control day-time-input"
+                    type="text"
+                    inputmode="numeric"
+                    list="hk-time-presets-24h"
+                    placeholder="Để trống = giữ giờ lớp"
+                    autocomplete="off"
+                    oninput="App.updateSessionAdjustPreview()"
+                    onblur="App.formatFlexibleTimeInput(this); App.updateSessionAdjustPreview()"
+                  />
+                </div>
+                <div class="span-6">
+                  <label class="form-label" for="sa-makeup-end">Đến giờ 24h (tùy chọn)</label>
+                  <input
+                    id="sa-makeup-end"
+                    class="form-control day-time-input"
+                    type="text"
+                    inputmode="numeric"
+                    list="hk-time-presets-24h"
+                    placeholder="Để trống = giữ giờ lớp"
+                    autocomplete="off"
+                    oninput="App.updateSessionAdjustPreview()"
+                    onblur="App.formatFlexibleTimeInput(this); App.updateSessionAdjustPreview()"
+                  />
+                </div>
+                <div class="span-12">
+                  <label class="sa-check-row">
+                    <input id="sa-makeup-unlock" type="checkbox" onchange="App.updateSessionAdjustPreview()" />
+                    <span>Mở khóa điểm danh ngay cho buổi bù này</span>
+                  </label>
+                </div>
+              </div>
             </div>
             <div class="span-12">
               <label class="form-label" for="sa-note-holiday">Lý do nghỉ (hiển thị kèm xác nhận Admin)</label>

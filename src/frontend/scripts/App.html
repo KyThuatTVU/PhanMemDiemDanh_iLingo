@@ -8,6 +8,20 @@
     SNAPSHOT_KEY: 'ilinggo_workspace_snapshot_v1',
     CLIENT_CACHE_MS: 300000,
     ATTENDANCE_OPTIONS: ['Có mặt', 'Đi trễ', 'Vắng có phép', 'Vắng không phép'],
+    CENTER_CLASS_LEVELS: [
+      { key: 'PRE_SCHOOL', label: 'Pre-School', rank: 0 },
+      { key: 'KIDS', label: 'Kids', rank: 1 },
+      { key: 'PRE_STARTERS', label: 'Pre-Starters', rank: 2 },
+      { key: 'STARTERS', label: 'Starters', rank: 3 },
+      { key: 'MOVERS', label: 'Movers', rank: 4 },
+      { key: 'FLYERS', label: 'Flyers', rank: 5 },
+      { key: 'BEGINNERS', label: 'Beginners', rank: 6 },
+      { key: 'PRE_KET', label: 'Pre-KET', rank: 7 },
+      { key: 'KET', label: 'KET', rank: 8 },
+      { key: 'PET', label: 'PET', rank: 9 },
+      { key: 'IELTS', label: 'IELTS', rank: 10 },
+      { key: 'ONE_ON_ONE', label: 'One on One', rank: 11 },
+    ],
 
     state: {
       token: null,
@@ -59,6 +73,141 @@
         .replace(/'/g, '&#39;');
     },
 
+    normalizeClassLevelText(raw) {
+      return String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .trim();
+    },
+
+    /**
+     * Nhận diện cấp độ lớp theo đúng lộ trình 12 cấp độ của Trung tâm iLINGO:
+     * Pre-School -> Kids -> Pre-Starters -> Starters -> Movers -> Flyers -> Beginners -> Pre-KET -> KET -> PET -> IELTS -> One on One.
+     */
+    detectClassLevel(className, course) {
+      const matchOne = (rawText) => {
+        const txt = this.normalizeClassLevelText(rawText);
+        if (!txt) return null;
+
+        // 1. Các mẫu One on One rõ ràng (ưu tiên trước để "One on One - IELTS" vẫn nằm nhóm One on One)
+        const explicitOneRe =
+          /(?:^|[^a-z0-9])(one[\s._-]*(?:on|to)[\s._-]*one|1[\s._-]*(?:on|to)[\s._-]*1|1\s*kem\s*1|1\s*:\s*1)(?=$|[^a-z0-9])/;
+        let m = txt.match(explicitOneRe);
+        if (m) {
+          return {
+            key: 'ONE_ON_ONE',
+            label: 'One on One',
+            rank: 11,
+            isPreVariant: false,
+            restText: txt
+              .replace(m[1], ' ')
+              .replace(/^[\s._\-–—:/|]+|[\s._\-–—:/|]+$/g, '')
+              .replace(/\s+/g, ' '),
+          };
+        }
+
+        // 2. 11 cấp độ chuẩn theo lộ trình (Pre-* kiểm tra trước bản chính để không bắt nhầm)
+        const rules = [
+          { key: 'PRE_SCHOOL', label: 'Pre-School', rank: 0, re: /(?:^|[^a-z])(pre[\s._-]*schools?)(?=$|[^a-z])/ },
+          { key: 'KIDS', label: 'Kids', rank: 1, re: /(?:^|[^a-z])(kids?)(?=$|[^a-z])/ },
+          { key: 'PRE_STARTERS', label: 'Pre-Starters', rank: 2, re: /(?:^|[^a-z])(pre[\s._-]*starters?)(?=$|[^a-z])/ },
+          { key: 'STARTERS', label: 'Starters', rank: 3, re: /(?:^|[^a-z])(starters?)(?=$|[^a-z])/ },
+          { key: 'MOVERS', label: 'Movers', rank: 4, re: /(?:^|[^a-z])(movers?)(?=$|[^a-z])/ },
+          { key: 'FLYERS', label: 'Flyers', rank: 5, re: /(?:^|[^a-z])(flyers?)(?=$|[^a-z])/ },
+          { key: 'BEGINNERS', label: 'Beginners', rank: 6, re: /(?:^|[^a-z])(beginners?)(?=$|[^a-z])/ },
+          { key: 'PRE_KET', label: 'Pre-KET', rank: 7, re: /(?:^|[^a-z])(pre[\s._-]*ket)(?=$|[^a-z])/ },
+          { key: 'KET', label: 'KET', rank: 8, re: /(?:^|[^a-z])(ket)(?=$|[^a-z])/ },
+          { key: 'PET', label: 'PET', rank: 9, re: /(?:^|[^a-z])(pet)(?=$|[^a-z])/ },
+          { key: 'IELTS', label: 'IELTS', rank: 10, re: /(?:^|[^a-z])(ielts)(?=$|[^a-z])/ },
+        ];
+
+        for (let i = 0; i < rules.length; i++) {
+          const rule = rules[i];
+          m = txt.match(rule.re);
+          if (m) {
+            const isPreVariant =
+              rule.key !== 'PRE_SCHOOL' &&
+              rule.key !== 'PRE_STARTERS' &&
+              rule.key !== 'PRE_KET' &&
+              new RegExp('(?:^|[^a-z])pre[\\s._-]*' + m[1]).test(txt);
+            const stripped = txt
+              .replace(isPreVariant ? new RegExp('pre[\\s._-]*' + m[1]) : m[1], ' ')
+              .replace(/^[\s._\-–—:/|]+|[\s._\-–—:/|]+$/g, '')
+              .replace(/\s+/g, ' ');
+            return {
+              key: rule.key,
+              label: rule.label,
+              rank: rule.rank,
+              isPreVariant: isPreVariant,
+              restText: stripped,
+            };
+          }
+        }
+
+        // 3. Dự phòng dạng ngắn "1-1" khi tên lớp không thuộc 11 cấp độ trên
+        const shortOneRe = /(?:^|[^a-z0-9])(1\s*-\s*1)(?=$|[^a-z0-9])/;
+        m = txt.match(shortOneRe);
+        if (m) {
+          return {
+            key: 'ONE_ON_ONE',
+            label: 'One on One',
+            rank: 11,
+            isPreVariant: false,
+            restText: txt
+              .replace(m[1], ' ')
+              .replace(/^[\s._\-–—:/|]+|[\s._\-–—:/|]+$/g, '')
+              .replace(/\s+/g, ' '),
+          };
+        }
+
+        return null;
+      };
+
+      const found = matchOne(className) || matchOne(course);
+      if (found) return found;
+      return {
+        key: 'OTHER',
+        label: 'Cấp độ khác',
+        rank: 99,
+        isPreVariant: false,
+        restText: this.normalizeClassLevelText(className),
+      };
+    },
+
+    compareClassesByLevel(a, b) {
+      const nameA = String((a && a.ClassName) || '');
+      const nameB = String((b && b.ClassName) || '');
+      const lvlA = this.detectClassLevel(nameA, a && a.Course);
+      const lvlB = this.detectClassLevel(nameB, b && b.Course);
+      if (lvlA.rank !== lvlB.rank) return lvlA.rank - lvlB.rank;
+      if (lvlA.isPreVariant !== lvlB.isPreVariant) return lvlA.isPreVariant ? -1 : 1;
+      const cmpRest = String(lvlA.restText || '').localeCompare(String(lvlB.restText || ''), 'vi', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      if (cmpRest !== 0) return cmpRest;
+      const cmpName = nameA.localeCompare(nameB, 'vi', { numeric: true, sensitivity: 'base' });
+      if (cmpName !== 0) return cmpName;
+      const courseA = String((a && a.Course) || '');
+      const courseB = String((b && b.Course) || '');
+      const cmpCourse = courseA.localeCompare(courseB, 'vi', { numeric: true, sensitivity: 'base' });
+      if (cmpCourse !== 0) return cmpCourse;
+      return String((a && a.ClassID) || '').localeCompare(String((b && b.ClassID) || ''));
+    },
+
+    sortClassesByCenterOrder(list, activeFirst) {
+      return (list || []).slice().sort((a, b) => {
+        if (activeFirst) {
+          const aAct = String((a && a.Status) || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
+          const bAct = String((b && b.Status) || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
+          if (aAct !== bAct) return aAct - bAct;
+        }
+        return this.compareClassesByLevel(a, b);
+      });
+    },
+
     getTodayIso() {
       const now = new Date();
       const y = now.getFullYear();
@@ -82,10 +231,17 @@
     },
 
     formatCourseLabel(course) {
-      const txt = String(course || '').trim();
-      if (!txt) return '';
-      if (/^kh(?:óa|oá|oa)\b/i.test(txt)) return txt;
-      return `Khóa ${txt}`;
+      const raw = String(course || '').trim();
+      if (!raw) return '';
+      // Gỡ mọi tiền tố "Khóa / Khoá / Khoa" (hỗ trợ cả kiểu bỏ dấu cũ & mới, NFC/NFD và trường hợp bị lặp từ)
+      let cur = raw;
+      while (cur) {
+        const nfd = cur.normalize('NFD');
+        const m = nfd.match(/^kh(?:o[\u0300-\u036f]*a|oa[\u0300-\u036f]*)(?:[\s:.\-–—]+|(?=\d|$))/i);
+        if (!m) break;
+        cur = nfd.slice(m[0].length).normalize('NFC').trim();
+      }
+      return cur ? `Khóa ${cur}` : 'Khóa';
     },
 
     isPrimaryAdmin(userObj) {
@@ -770,7 +926,8 @@
           : '<div class="empty-state"><i class="bi bi-easel2"></i>Bạn chưa được phân công phụ trách lớp học nào. Vui lòng liên hệ Quản lý trung tâm.</div>';
         return;
       }
-      box.innerHTML = list
+      const ordered = this.sortClassesByCenterOrder(list, false);
+      box.innerHTML = ordered
         .map(
           (c) => `
           <div class="branch-item" style="cursor: pointer;" onclick="App.openClassAttendance('${this.escapeHtml(c.ClassID)}')">
@@ -799,9 +956,10 @@
         this.state.overviewChart.destroy();
       }
 
-      const labels = list.map((c) => c.ClassName.split('(')[0].trim());
-      const presentData = list.map((c) => c.PresentCount);
-      const absentData = list.map((c) => c.AbsentCount);
+      const ordered = this.sortClassesByCenterOrder(list || [], false);
+      const labels = ordered.map((c) => c.ClassName.split('(')[0].trim());
+      const presentData = ordered.map((c) => c.PresentCount);
+      const absentData = ordered.map((c) => c.AbsentCount);
 
       // Đồng bộ Chart.js 100% theo Mục 5.2 của Design System
       this.state.overviewChart = new Chart(canvas, {
@@ -924,12 +1082,7 @@
         return;
       }
 
-      const ordered = this.state.classes.slice().sort((a, b) => {
-        const aAct = String(a.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
-        const bAct = String(b.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
-        if (aAct !== bAct) return aAct - bAct;
-        return String(a.ClassName || '').localeCompare(String(b.ClassName || ''));
-      });
+      const ordered = this.sortClassesByCenterOrder(this.state.classes, true);
 
       const showHeadBar = ordered.length > 5;
       if (headBar) headBar.classList.toggle('hidden', !showHeadBar);
@@ -1510,13 +1663,23 @@
       const staffList = isMultiTeacher ? this.getActiveTeachersList() : [];
       const defaultTeacherId = ((document.getElementById(`${prefix}-teacher`) || {}).value || '').trim();
 
-      const headerHtml = `
+      const headerHtml = isMultiTeacher
+        ? `
+        <div class="day-time-head day-time-head--multi">
+          <span>Thứ học</span>
+          <span style="text-align: center;">Từ giờ <strong style="color: var(--hk-danger);">*</strong></span>
+          <span></span>
+          <span style="text-align: center;">Đến giờ <strong style="color: var(--hk-danger);">*</strong></span>
+          <span class="day-time-head__teacher">Giáo viên phụ trách</span>
+          <span style="text-align: right;">Giờ</span>
+        </div>`
+        : `
         <div class="day-time-head">
           <span>Thứ học</span>
-          <span>Từ giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
+          <span style="text-align: center;">Từ giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
           <span></span>
-          <span>Đến giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
-          <span style="text-align: right;">${isMultiTeacher ? 'GV dạy thứ này / Giờ' : 'Thời lượng'}</span>
+          <span style="text-align: center;">Đến giờ 24h <strong style="color: var(--hk-danger);">*</strong></span>
+          <span style="text-align: right;">Thời lượng</span>
         </div>`;
 
       const rowsHtml = selectedDays
@@ -1534,7 +1697,7 @@
           const isRangeErr = !isBadFormat && !!(stVal && enVal && enVal <= stVal);
           const isErr = isBadFormat || isRangeErr;
           const dur = !isErr && !isMissing ? this.calcTimeRangeDurationHours(stVal, enVal) : 0;
-          const durText = isBadFormat ? 'Sai định dạng' : isRangeErr ? 'Sai giờ' : isMissing ? 'Nhập giờ' : dur > 0 ? `${dur} giờ` : '—';
+          const durText = isBadFormat ? 'Sai giờ' : isRangeErr ? 'Sai giờ' : isMissing ? 'Thiếu' : dur > 0 ? `${dur} giờ` : '—';
           const dayFull = this.formatWeekdayVn(dow, false);
 
           let teacherSelectHtml = '';
@@ -1558,14 +1721,14 @@
           }
 
           return `
-            <div class="day-time-row ${isErr ? 'day-time-row--error' : isMissing ? 'day-time-row--missing' : ''}" data-day="${dow}" style="${isMultiTeacher ? 'flex-wrap: wrap;' : ''}">
+            <div class="day-time-row ${isMultiTeacher ? 'day-time-row--multi' : ''} ${isErr ? 'day-time-row--error' : isMissing ? 'day-time-row--missing' : ''}" data-day="${dow}">
               <span class="day-time-row__badge">${this.escapeHtml(dayFull)}</span>
               <input
                 type="text"
                 inputmode="numeric"
                 list="hk-time-presets-24h"
                 autocomplete="off"
-                placeholder="VD: 17:30"
+                placeholder="17:30"
                 class="form-control day-time-input"
                 aria-label="Giờ bắt đầu ${this.escapeHtml(dayFull)}"
                 value="${this.escapeHtml(stVal)}"
@@ -1579,7 +1742,7 @@
                 inputmode="numeric"
                 list="hk-time-presets-24h"
                 autocomplete="off"
-                placeholder="VD: 19:00"
+                placeholder="19:00"
                 class="form-control day-time-input"
                 aria-label="Giờ kết thúc ${this.escapeHtml(dayFull)}"
                 value="${this.escapeHtml(enVal)}"
@@ -1588,14 +1751,14 @@
                 onblur="App.handleDayTimeInputBlur('${prefix}', ${dow}, 'end', this)"
               />
               ${teacherSelectHtml}
-              <span class="day-time-row__dur" style="${isErr ? 'color: var(--hk-danger);' : isMissing ? 'color: var(--hk-warning);' : ''}">${durText}</span>
+              <span class="day-time-row__dur">${durText}</span>
             </div>`;
         })
         .join('');
 
       const hintHtml = isMultiTeacher
-        ? '<div style="font-size: 11.5px; color: var(--hk-brand-800); margin-top: 2px;"><i class="bi bi-people-fill"></i> Chế độ <strong>Lớp nhiều giáo viên</strong>: mỗi thứ có thể chọn 1 GV khác nhau — hệ thống tự đồng bộ quyền truy cập, tính công và cảnh báo đúng người.</div>'
-        : '<div style="font-size: 11.5px; color: var(--hk-muted); margin-top: 2px;">Mẹo: Nhập trực tiếp giờ 24h (VD: <strong>17:30</strong>, <strong>17h30</strong>, <strong>1730</strong>) hoặc bấm vào ô để chọn nhanh.</div>';
+        ? '<div class="day-times-hint"><i class="bi bi-people-fill"></i><span>Chế độ <strong>Lớp nhiều giáo viên</strong>: mỗi thứ có thể chọn 1 GV khác nhau — hệ thống tự đồng bộ quyền điểm danh, tính công và cảnh báo đúng người.</span></div>'
+        : '<div class="day-times-hint day-times-hint--muted"><i class="bi bi-info-circle"></i><span>Mẹo: Nhập trực tiếp giờ 24h (VD: <strong>17:30</strong>, <strong>17h30</strong>, <strong>1730</strong>) hoặc bấm vào ô để chọn nhanh.</span></div>';
 
       listEl.innerHTML = headerHtml + rowsHtml + hintHtml;
     },
@@ -1745,13 +1908,13 @@
       const isErr = isBadFormat || isRangeErr;
       const dur = !isErr && !isMissing && !isPending ? this.calcTimeRangeDurationHours(st, en) : 0;
       const durText = isPending
-        ? 'Đang nhập...'
+        ? '...'
         : isBadFormat
-          ? 'Sai định dạng'
+          ? 'Sai giờ'
           : isRangeErr
             ? 'Sai giờ'
             : isMissing
-              ? 'Nhập giờ'
+              ? 'Thiếu'
               : dur > 0
                 ? `${dur} giờ`
                 : '—';
@@ -1762,7 +1925,7 @@
       const durEl = row.querySelector('.day-time-row__dur');
       if (durEl) {
         durEl.textContent = durText;
-        durEl.style.color = isErr ? 'var(--hk-danger)' : isMissing ? 'var(--hk-warning)' : '';
+        durEl.style.color = '';
       }
     },
 
@@ -2209,8 +2372,30 @@
       };
     },
 
-    findTodayAndNextSession(g) {
+    getOrderedSessionNos(g) {
       const total = (g && g.totalSessions) || 16;
+      const sessions = (g && g.sessions) || {};
+      const list = [];
+      for (let s = 1; s <= total; s++) {
+        list.push(s);
+      }
+      list.sort((a, b) => {
+        const sA = sessions[a] || {};
+        const sB = sessions[b] || {};
+        const isoA = sA.isoDate || this.parseSessionDateIso(sA.date || '') || '';
+        const isoB = sB.isoDate || this.parseSessionDateIso(sB.date || '') || '';
+        if (isoA && isoB && isoA !== isoB) {
+          return isoA < isoB ? -1 : 1;
+        }
+        if (isoA && !isoB) return -1;
+        if (!isoA && isoB) return 1;
+        return a - b;
+      });
+      return list;
+    },
+
+    findTodayAndNextSession(g) {
+      const orderedSnos = this.getOrderedSessionNos(g);
       const sessions = (g && g.sessions) || {};
       const students = (g && g.students) || [];
       const todayIso = this.getServerToday().iso;
@@ -2221,7 +2406,8 @@
       const futureMarkedSessions = [];
       const unlockedSessions = [];
 
-      for (let s = 1; s <= total; s++) {
+      for (let idx = 0; idx < orderedSnos.length; idx++) {
+        const s = orderedSnos[idx];
         const sObj = sessions[s];
         const raw = (sObj && sObj.date) || '';
         const iso = (sObj && sObj.isoDate) || this.parseSessionDateIso(raw);
@@ -2233,13 +2419,15 @@
         if (iso === todayIso && !todaySessionNo) {
           todaySessionNo = s;
         } else if (iso > todayIso) {
-          if (!nextSession) nextSession = { sessionNo: s, date: raw, iso: iso };
+          if (!nextSession || iso < nextSession.iso) nextSession = { sessionNo: s, date: raw, iso: iso };
           if (hasMarks && !(sObj && sObj.allowUnlock)) {
             futureMarkedSessions.push({ sessionNo: s, date: raw, iso: iso });
           }
         } else if (iso < todayIso) {
-          lastPastSession = { sessionNo: s, date: raw, iso: iso };
-          if (!hasMarks) {
+          if (!lastPastSession || iso >= lastPastSession.iso) {
+            lastPastSession = { sessionNo: s, date: raw, iso: iso };
+          }
+          if (!hasMarks && (!lastMissedPastSession || iso >= lastMissedPastSession.iso)) {
             lastMissedPastSession = { sessionNo: s, date: raw, iso: iso };
           }
         }
@@ -2458,18 +2646,21 @@
       const total = g.totalSessions || 16;
       const perWeek = g.sessionsPerWeek || 2;
       const sessions = g.sessions || {};
+      const orderedSnos = this.getOrderedSessionNos(g);
       const students = g.students || [];
       const curS = Math.min(Math.max(this.state.selectedSessionNo || 1, 1), total);
       this.state.selectedSessionNo = curS;
       const sObj = sessions[curS] || { date: '', substitute: '' };
-      const curWeek = Math.floor((curS - 1) / perWeek) + 1;
+      const curPos = orderedSnos.indexOf(curS);
+      const curWeek = Math.floor((curPos >= 0 ? curPos : curS - 1) / perWeek) + 1;
       const lockState = this.getSessionLockState(curS);
       const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
       const today = this.getServerToday();
 
-      // Dải nút chọn buổi 1..total cuộn ngang
+      // Dải nút chọn buổi theo đúng thứ tự ngày học tăng dần (buổi bù giữa tuần tự chèn đúng chỗ)
       let pillsHtml = '';
-      for (let s = 1; s <= total; s++) {
+      for (let idx = 0; idx < orderedSnos.length; idx++) {
+        const s = orderedSnos[idx];
         const so = sessions[s] || {};
         const hasMarks = students.some((st) => st.marks && st.marks[s]);
         const sLock = this.getSessionLockState(s);
@@ -2919,6 +3110,7 @@
       const total = g.totalSessions || 16;
       const perWeek = g.sessionsPerWeek || 2;
       const sessions = g.sessions || {};
+      const orderedSnos = this.getOrderedSessionNos(g);
       const students = g.students || [];
 
       if (students.length === 0) {
@@ -2991,8 +3183,9 @@
         return parts.slice(-2).join(' ');
       };
 
-      for (let s = 1; s <= total; s++) {
-        const isWeekEnd = s % perWeek === 0 || s === total;
+      for (let colIdx = 0; colIdx < orderedSnos.length; colIdx++) {
+        const s = orderedSnos[colIdx];
+        const isWeekEnd = (colIdx + 1) % perWeek === 0 || colIdx === orderedSnos.length - 1;
         const sepCls = isWeekEnd ? 'att-week-sep' : '';
         const sObj = sessions[s] || { date: '', substitute: '' };
         const lockState = this.getSessionLockState(s);
@@ -3142,8 +3335,9 @@
         .map((st, idx) => {
           const absentCount = this.countStudentAbsences(st, total);
           let markTds = '';
-          for (let s = 1; s <= total; s++) {
-            const isWeekEnd = s % perWeek === 0 || s === total;
+          for (let colIdx = 0; colIdx < orderedSnos.length; colIdx++) {
+            const s = orderedSnos[colIdx];
+            const isWeekEnd = (colIdx + 1) % perWeek === 0 || colIdx === orderedSnos.length - 1;
             const sepCls = isWeekEnd ? 'att-week-sep' : '';
             const status = (st.marks && st.marks[s]) || '';
             const disp = this.getStatusDisplay(status);
@@ -3650,12 +3844,14 @@
       const optsArg = presetOpts || {};
       const total = g.totalSessions || 16;
       const sessions = g.sessions || {};
+      const orderedSnos = this.getOrderedSessionNos(g);
       const students = g.students || [];
       const todayIso = this.getServerToday().iso;
       const selEl = document.getElementById('sa-session-select');
       if (selEl) {
         let opts = '';
-        for (let s = 1; s <= total; s++) {
+        for (let idx = 0; idx < orderedSnos.length; idx++) {
+          const s = orderedSnos[idx];
           const so = sessions[s] || {};
           const tags = [];
           const hasMarks = students.some((st) => st.marks && st.marks[s]);
@@ -3669,7 +3865,7 @@
           opts += `<option value="${s}">Buổi ${s} — ${dayPart}${datePart}${so.timeRange ? ' (' + so.timeRange + ')' : ''}${tagTxt}</option>`;
         }
         if (total < 100) {
-          opts += `<option value="NEW">+ Mở thêm 1 buổi học bù mới (Buổi ${total + 1} — kéo dài khóa +1 buổi)</option>`;
+          opts += `<option value="NEW">+ Mở thêm 1 buổi học bù mới (Buổi ${total + 1} — tự xếp đúng thứ tự ngày)</option>`;
         }
         selEl.innerHTML = opts;
       }
@@ -3739,6 +3935,14 @@
       const noteUnlEl = document.getElementById('sa-note-unlock');
       const resetOneBtn = document.getElementById('sa-reset-one-btn');
       const resetAllBtn = document.getElementById('sa-reset-all-btn');
+      const reschedTeacherSel = document.getElementById('sa-reschedule-teacher');
+      const makeupTeacherSel = document.getElementById('sa-makeup-teacher');
+      const staffList = this.getActiveTeachersList();
+      const buildTeacherOpts = (defaultLabel) =>
+        `<option value="">${this.escapeHtml(defaultLabel)}</option>` +
+        staffList
+          .map((u) => `<option value="${this.escapeHtml(u.UserID)}">${this.escapeHtml(u.FullName)}${u.Position ? ' (' + this.escapeHtml(u.Position) + ')' : ''}</option>`)
+          .join('');
 
       if (isNew) {
         const sampleS = (g.sessions && g.sessions[1]) || {};
@@ -3748,9 +3952,13 @@
               <span><strong>Mở thêm Buổi ${total + 1}</strong> (kéo dài khóa từ ${total} → ${total + 1} buổi)</span>
               <span class="badge-hk badge-hk--brand">Buổi bổ sung</span>
             </div>
-            <div>Dùng khi muốn giữ nguyên toàn bộ các buổi cũ và mở thêm 1 ngày dạy bù / dạy tăng cường bất kỳ (kể cả hôm nay).</div>`;
+            <div>Dùng khi muốn giữ nguyên toàn bộ các buổi cũ và chèn thêm 1 ngày dạy bù / dạy tăng cường bất kỳ (kể cả ngày giữa tuần — bảng điểm danh tự xếp đúng thứ tự ngày).</div>`;
         }
         if (dateEl) dateEl.value = this.getServerToday().iso;
+        if (reschedTeacherSel) {
+          reschedTeacherSel.innerHTML = buildTeacherOpts('-- Tự động theo lịch thứ / GV chính --');
+          reschedTeacherSel.value = '';
+        }
         if (stEl) stEl.value = sampleS.startTime || '';
         if (enEl) enEl.value = sampleS.endTime || '';
         if (noteReEl) noteReEl.value = '';
@@ -3764,6 +3972,8 @@
       const sno = parseInt(sessionVal, 10) || 1;
       const sObj = (g.sessions && g.sessions[sno]) || {};
       const lockState = this.getSessionLockState(sno);
+      const origTeacherId = String(sObj.originalTeacherId || sObj.assignedTeacherId || (g.classInfo && g.classInfo.TeacherID) || '').trim();
+      const origTeacherName = sObj.originalTeacherName || sObj.assignedTeacherName || (g.classInfo && g.classInfo.TeacherName) || 'GV phụ trách';
 
       // Thông tin buổi hiện tại
       if (infoEl) {
@@ -3785,13 +3995,32 @@
               : '';
         infoEl.innerHTML = `
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-            <span><strong>Buổi ${sno}:</strong> ${this.escapeHtml(curDay + curDateVn)}${sObj.timeRange ? ` • ${this.escapeHtml(sObj.timeRange)}` : ''}</span>
+            <span><strong>Buổi ${sno}:</strong> ${this.escapeHtml(curDay + curDateVn)}${sObj.timeRange ? ` • ${this.escapeHtml(sObj.timeRange)}` : ''}${origTeacherName ? ` • GV: <strong>${this.escapeHtml(origTeacherName)}</strong>` : ''}</span>
             ${statusBadge}
           </div>
           ${origHtml}`;
       }
 
       if (dateEl) dateEl.value = sObj.isoDate || '';
+      if (reschedTeacherSel) {
+        reschedTeacherSel.innerHTML = buildTeacherOpts(`-- Giữ GV buổi này (${origTeacherName}) --`);
+        reschedTeacherSel.value = origTeacherId && staffList.some((u) => String(u.UserID) === origTeacherId) ? origTeacherId : '';
+      }
+      if (makeupTeacherSel) {
+        makeupTeacherSel.innerHTML = buildTeacherOpts(`-- Giữ GV buổi nghỉ (${origTeacherName}) --`);
+        makeupTeacherSel.value = origTeacherId && staffList.some((u) => String(u.UserID) === origTeacherId) ? origTeacherId : '';
+      }
+      const mkDateEl = document.getElementById('sa-makeup-date');
+      const mkStEl = document.getElementById('sa-makeup-start');
+      const mkEnEl = document.getElementById('sa-makeup-end');
+      const mkUnlEl = document.getElementById('sa-makeup-unlock');
+      if (mkDateEl) mkDateEl.value = '';
+      if (mkStEl) mkStEl.value = sObj.startTime || '';
+      if (mkEnEl) mkEnEl.value = sObj.endTime || '';
+      if (mkUnlEl) mkUnlEl.checked = false;
+      document.querySelectorAll('input[name="sa-makeup-mode"]').forEach((r) => {
+        r.checked = r.value === 'end';
+      });
       if (stEl) stEl.value = sObj.startTime || '';
       if (enEl) enEl.value = sObj.endTime || '';
       if (noteReEl) noteReEl.value = sObj.overrideNote || '';
@@ -3847,6 +4076,14 @@
       const cancelWrap = document.getElementById('sa-cancel-extend-wrap');
       if (shiftWrap) shiftWrap.classList.toggle('hidden', style !== 'holiday_shift');
       if (cancelWrap) cancelWrap.classList.toggle('hidden', style !== 'cancel_extend');
+      this.handleMakeupModeChange();
+    },
+
+    handleMakeupModeChange() {
+      const checked = document.querySelector('input[name="sa-makeup-mode"]:checked');
+      const mkMode = checked ? checked.value : 'end';
+      const customBox = document.getElementById('sa-custom-makeup-box');
+      if (customBox) customBox.classList.toggle('hidden', mkMode !== 'custom');
       this.updateSessionAdjustPreview();
     },
 
@@ -3954,9 +4191,15 @@
           : '';
 
         if (sameDayOther.length) previewEl.classList.add('schedule-preview-box--warn');
+        const reTeacherSel = document.getElementById('sa-reschedule-teacher');
+        const reTeacherName =
+          reTeacherSel && reTeacherSel.value && reTeacherSel.selectedIndex >= 0
+            ? reTeacherSel.options[reTeacherSel.selectedIndex].textContent
+            : '';
+        const teacherPart = reTeacherName ? ` • GV: <strong>${this.escapeHtml(reTeacherName)}</strong>` : '';
         const mainText = isNew
-          ? `Mở thêm <strong>Buổi ${sno}</strong> vào <strong>${this.escapeHtml(dayName)}, ${dateVn}</strong>${timeTxt} (khóa học tăng từ ${total} → <strong>${sno} buổi</strong>).`
-          : `Buổi <strong>${sno}</strong> sẽ chuyển sang <strong>${this.escapeHtml(dayName)}, ${dateVn}</strong>${timeTxt}.`;
+          ? `Mở thêm <strong>Buổi ${sno}</strong> vào <strong>${this.escapeHtml(dayName)}, ${dateVn}</strong>${timeTxt}${teacherPart} (tự chèn đúng thứ tự ngày trên bảng điểm danh).`
+          : `Buổi <strong>${sno}</strong> sẽ chuyển sang <strong>${this.escapeHtml(dayName)}, ${dateVn}</strong>${timeTxt}${teacherPart} (bảng tự sắp xếp theo thứ tự ngày).`;
         previewEl.innerHTML =
           `<i class="bi bi-calendar2-check-fill" style="margin-right: 4px;"></i>` +
           mainText +
@@ -3965,7 +4208,8 @@
       } else if (mode === 'holiday_shift') {
         const styleChecked = document.querySelector('input[name="sa-holiday-style"]:checked');
         const holStyle = styleChecked ? styleChecked.value : 'cancel_extend';
-        const extendMakeup = !!((document.getElementById('sa-extend-makeup') || {}).checked);
+        const mkChecked = document.querySelector('input[name="sa-makeup-mode"]:checked');
+        const makeupMode = mkChecked ? mkChecked.value : 'end';
         const shiftCount = Math.max(1, Math.min(10, parseInt((document.getElementById('sa-shift-count') || {}).value, 10) || 1));
         const students = g.students || [];
         const currentHasMarks = students.some((st) => st.marks && st.marks[sno]);
@@ -3990,21 +4234,69 @@
         const baseDow = this.formatWeekdayVn(this.getIsoWeekday(baseIso), true);
 
         if (holStyle === 'cancel_extend' || firstMarkedAfter > 0) {
+          if (makeupMode === 'custom') {
+            const mkDateIso = ((document.getElementById('sa-makeup-date') || {}).value || '').trim();
+            const mkStRaw = ((document.getElementById('sa-makeup-start') || {}).value || '').trim();
+            const mkEnRaw = ((document.getElementById('sa-makeup-end') || {}).value || '').trim();
+            const mkStP = this.parseFlexibleTime24h(mkStRaw, false);
+            const mkEnP = this.parseFlexibleTime24h(mkEnRaw, false);
+            if (!mkDateIso) {
+              previewEl.classList.add('schedule-preview-box--warn');
+              previewEl.innerHTML =
+                `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>` +
+                `Vui lòng chọn <strong>Ngày học bù trong tuần</strong> để chèn vào bảng điểm danh.`;
+              return;
+            }
+            if ((mkStRaw && !mkEnRaw) || (!mkStRaw && mkEnRaw)) {
+              previewEl.classList.add('schedule-preview-box--warn');
+              previewEl.innerHTML =
+                `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>` +
+                `Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ cho buổi bù (hoặc để trống cả hai).`;
+              return;
+            }
+            if ((mkStRaw && !mkStP.ok) || (mkEnRaw && !mkEnP.ok)) {
+              previewEl.classList.add('schedule-preview-box--warn');
+              previewEl.innerHTML =
+                `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>` +
+                `Giờ buổi bù chưa đúng định dạng 24h (VD: 17:30, 17h30).`;
+              return;
+            }
+            if (mkStP.value && mkEnP.value && mkEnP.value <= mkStP.value) {
+              previewEl.classList.add('schedule-preview-box--warn');
+              previewEl.innerHTML =
+                `<i class="bi bi-exclamation-triangle-fill" style="margin-right: 4px;"></i>` +
+                `Giờ kết thúc buổi bù (${this.escapeHtml(mkEnP.value)}) phải sau Giờ bắt đầu (${this.escapeHtml(mkStP.value)}).`;
+              return;
+            }
+            const mkDow = this.formatWeekdayVn(this.getIsoWeekday(mkDateIso), true);
+            const mkTimeTxt = mkStP.value && mkEnP.value ? ` (${this.escapeHtml(mkStP.value)}–${this.escapeHtml(mkEnP.value)})` : '';
+            const mkTeacherSel = document.getElementById('sa-makeup-teacher');
+            const mkTeacherName =
+              mkTeacherSel && mkTeacherSel.value && mkTeacherSel.selectedIndex >= 0
+                ? mkTeacherSel.options[mkTeacherSel.selectedIndex].textContent
+                : (sObj.originalTeacherName || sObj.assignedTeacherName || '');
+            previewEl.innerHTML =
+              `<i class="bi bi-shield-check" style="margin-right: 4px;"></i>` +
+              `Hệ thống sẽ <strong>khóa Buổi ${sno} (${baseDow} ${this.formatIsoToVnDate(baseIso)}) là NGHỈ</strong> ` +
+              `và <strong>chèn ngay Buổi ${total + 1} (${mkDow} ${this.formatIsoToVnDate(mkDateIso)}${mkTimeTxt}${mkTeacherName ? ' • GV: ' + this.escapeHtml(mkTeacherName) : ''})</strong> vào đúng vị trí theo thứ tự ngày trên bảng điểm danh.`;
+            return;
+          }
+
           let lastEffIso = baseIso;
           for (let s = 1; s <= total; s++) {
             if (sessions[s] && sessions[s].isoDate && sessions[s].isoDate > lastEffIso) {
               lastEffIso = sessions[s].isoDate;
             }
           }
-          const extra = extendMakeup ? this.generateNextScheduledDates(lastEffIso, weekdays, 1, 0) : [];
+          const extra = makeupMode === 'end' ? this.generateNextScheduledDates(lastEffIso, weekdays, 1, 0) : [];
           const extraIso = extra[0] || '';
           const extraDow = extraIso ? this.formatWeekdayVn(this.getIsoWeekday(extraIso), true) : '';
           previewEl.innerHTML =
             `<i class="bi bi-shield-check" style="margin-right: 4px;"></i>` +
             `Hệ thống sẽ <strong>khóa Buổi ${sno} (${baseDow} ${this.formatIsoToVnDate(baseIso)}) là NGHỈ (có dấu xác nhận Admin &amp; tắt cảnh báo đỏ)</strong>` +
-            (extendMakeup && extraIso
+            (makeupMode === 'end' && extraIso
               ? ` và <strong>tự động kéo dài thêm 1 buổi cuối khóa</strong> (Buổi <strong>${total + 1}</strong>: <strong>${extraDow} ${this.formatIsoToVnDate(extraIso)}</strong>).`
-              : ' (không nối thêm buổi cuối khóa).');
+              : ' (chưa tạo buổi bù ngay).');
           return;
         }
 
@@ -4234,13 +4526,49 @@
         payload.newDateIso = newIso;
         payload.startTime = st;
         payload.endTime = en;
+        payload.teacherId = ((document.getElementById('sa-reschedule-teacher') || {}).value || '').trim();
         payload.overrideNote = ((document.getElementById('sa-note-reschedule') || {}).value || '').trim();
         payload.allowUnlock = !!((document.getElementById('sa-unlock-reschedule') || {}).checked);
       } else if (mode === 'holiday_shift') {
         const styleChecked = document.querySelector('input[name="sa-holiday-style"]:checked');
         const holStyle = styleChecked ? styleChecked.value : 'cancel_extend';
         payload.action = holStyle === 'cancel_extend' ? 'cancel_extend' : 'holiday_shift';
-        payload.extendMakeup = !!((document.getElementById('sa-extend-makeup') || {}).checked);
+        const mkChecked = document.querySelector('input[name="sa-makeup-mode"]:checked');
+        const makeupMode = mkChecked ? mkChecked.value : 'end';
+        payload.makeupMode = makeupMode;
+        payload.extendMakeup = makeupMode !== 'none';
+        if (payload.action === 'cancel_extend' && makeupMode === 'custom') {
+          const mkDateIso = ((document.getElementById('sa-makeup-date') || {}).value || '').trim();
+          const mkStRaw = ((document.getElementById('sa-makeup-start') || {}).value || '').trim();
+          const mkEnRaw = ((document.getElementById('sa-makeup-end') || {}).value || '').trim();
+          const mkStP = this.parseFlexibleTime24h(mkStRaw, false);
+          const mkEnP = this.parseFlexibleTime24h(mkEnRaw, false);
+          if (!mkDateIso) {
+            errTxt.textContent = 'Vui lòng chọn ngày học bù trong tuần.';
+            errBox.classList.remove('hidden');
+            return;
+          }
+          if ((mkStRaw && !mkEnRaw) || (!mkStRaw && mkEnRaw)) {
+            errTxt.textContent = 'Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ cho buổi bù (hoặc để trống cả hai).';
+            errBox.classList.remove('hidden');
+            return;
+          }
+          if ((mkStRaw && !mkStP.ok) || (mkEnRaw && !mkEnP.ok)) {
+            errTxt.textContent = 'Giờ buổi bù chưa đúng định dạng 24h (VD: 17:30, 17h30).';
+            errBox.classList.remove('hidden');
+            return;
+          }
+          if (mkStP.value && mkEnP.value && mkEnP.value <= mkStP.value) {
+            errTxt.textContent = `Giờ kết thúc buổi bù (${mkEnP.value}) phải sau Giờ bắt đầu (${mkStP.value}).`;
+            errBox.classList.remove('hidden');
+            return;
+          }
+          payload.makeupDateIso = mkDateIso;
+          payload.makeupStartTime = mkStP.value || '';
+          payload.makeupEndTime = mkEnP.value || '';
+          payload.makeupTeacherId = ((document.getElementById('sa-makeup-teacher') || {}).value || '').trim();
+          payload.makeupAllowUnlock = !!((document.getElementById('sa-makeup-unlock') || {}).checked);
+        }
         payload.shiftCount = Math.max(1, Math.min(10, parseInt((document.getElementById('sa-shift-count') || {}).value, 10) || 1));
         payload.overrideNote = ((document.getElementById('sa-note-holiday') || {}).value || '').trim();
       } else if (mode === 'toggle_unlock') {
@@ -4555,12 +4883,14 @@
       setCell(6, noteCol, 'NOTE', 5, 's');
       addMerge(6, noteCol, 10, noteCol, 5);
 
-      // Hàng 7–10 cho từng buổi
+      // Hàng 7–10 cho từng buổi (theo đúng thứ tự ngày học tăng dần như trên bảng điểm danh)
+      const orderedSnos = this.getOrderedSessionNos(g);
       setCell(10, 1, 'No.', 5, 's');
       setCell(10, 2, 'STUDENT NAME', 5, 's');
       setCell(10, 3, 'PHONE', 5, 's');
-      for (let s = 1; s <= total; s++) {
-        const col = 3 + s;
+      for (let colIdx = 0; colIdx < orderedSnos.length; colIdx++) {
+        const s = orderedSnos[colIdx];
+        const col = 4 + colIdx;
         const sObj = sessions[s] || {};
         setCell(7, col, s, 7, 'n');
         setCell(8, col, sObj.date || '', 8, 's');
@@ -4576,7 +4906,8 @@
         setCell(r, 2, st.FullName || '', 11, 's');
         setCell(r, 3, st.ParentPhone || '', 18, 's');
 
-        for (let s = 1; s <= total; s++) {
+        for (let colIdx = 0; colIdx < orderedSnos.length; colIdx++) {
+          const s = orderedSnos[colIdx];
           const status = (st.marks && st.marks[s]) || '';
           const disp = this.getStatusDisplay(status);
           let stIdx = 10;
@@ -4584,7 +4915,7 @@
           else if (status === 'Đi trễ') stIdx = 13;
           else if (status === 'Vắng có phép') stIdx = 14;
           else if (status === 'Vắng không phép') stIdx = 15;
-          setCell(r, 3 + s, disp.symbol, stIdx, disp.symbol ? 's' : 'e');
+          setCell(r, 4 + colIdx, disp.symbol, stIdx, disp.symbol ? 's' : 'e');
         }
 
         const absCnt = this.countStudentAbsences(st, total);
@@ -4852,17 +5183,20 @@
       const statusFilter = ((document.getElementById('class-status-filter') || {}).value || '').toUpperCase();
       const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
 
-      const filtered = this.state.classes.filter((c) => {
-        const st = String(c.Status || 'ACTIVE').toUpperCase();
-        const matchStatus = !statusFilter || st === statusFilter;
-        const matchQ =
-          !q ||
-          String(c.ClassName || '').toLowerCase().includes(q) ||
-          String(c.TeacherName || '').toLowerCase().includes(q) ||
-          String(c.Room || '').toLowerCase().includes(q) ||
-          String(c.CourseBook || '').toLowerCase().includes(q);
-        return matchStatus && matchQ;
-      });
+      const filtered = this.sortClassesByCenterOrder(
+        this.state.classes.filter((c) => {
+          const st = String(c.Status || 'ACTIVE').toUpperCase();
+          const matchStatus = !statusFilter || st === statusFilter;
+          const matchQ =
+            !q ||
+            String(c.ClassName || '').toLowerCase().includes(q) ||
+            String(c.TeacherName || '').toLowerCase().includes(q) ||
+            String(c.Room || '').toLowerCase().includes(q) ||
+            String(c.CourseBook || '').toLowerCase().includes(q);
+          return matchStatus && matchQ;
+        }),
+        true
+      );
 
       const badge = document.getElementById('class-count-badge');
       if (badge) badge.textContent = `${filtered.length} lớp`;
@@ -5279,7 +5613,7 @@
     },
 
     populateStudentClassFilter() {
-      const optionsHtml = this.state.classes
+      const optionsHtml = this.sortClassesByCenterOrder(this.state.classes, true)
         .map((c) => `<option value="${this.escapeHtml(c.ClassID)}">${this.escapeHtml(c.ClassName)}</option>`)
         .join('');
 
@@ -5954,12 +6288,7 @@
       const listEl = document.getElementById('uf-classes-list');
       if (!listEl) return;
       const selectedSet = new Set((selectedIds || []).map((id) => String(id).trim()));
-      const ordered = (this.state.classes || []).slice().sort((a, b) => {
-        const aAct = String(a.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
-        const bAct = String(b.Status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 0 : 1;
-        if (aAct !== bAct) return aAct - bAct;
-        return String(a.ClassName || '').localeCompare(String(b.ClassName || ''));
-      });
+      const ordered = this.sortClassesByCenterOrder(this.state.classes || [], true);
 
       if (ordered.length === 0) {
         listEl.innerHTML =
@@ -6344,7 +6673,7 @@
 
       if (classSel) {
         const curC = classSel.value;
-        const clsList = this.state.classes || [];
+        const clsList = this.sortClassesByCenterOrder(this.state.classes || [], true);
         classSel.innerHTML =
           `<option value="">${isAdmin ? 'Tất cả lớp học' : 'Tất cả lớp của tôi'}</option>` +
           clsList
@@ -7547,7 +7876,9 @@
       const students = g.students || [];
 
       const eligible = [];
-      for (let s = 1; s <= total; s++) {
+      const orderedSnos = this.getOrderedSessionNos(g);
+      for (let idx = 0; idx < orderedSnos.length; idx++) {
+        const s = orderedSnos[idx];
         const so = sessions[s];
         if (!so || so.isCancelled) continue;
         const hasMarks = students.some((st) => st.marks && st.marks[s]);
@@ -7909,8 +8240,11 @@
       document.getElementById('hl-classes-box').classList.add('hidden');
       this.clearHolidayPreview();
 
-      const activeClasses = (this.state.classes || []).filter(
-        (c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+      const activeClasses = this.sortClassesByCenterOrder(
+        (this.state.classes || []).filter(
+          (c) => String(c.Status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+        ),
+        false
       );
       const listEl = document.getElementById('hl-classes-list');
       if (listEl) {
@@ -8195,6 +8529,27 @@
       }
     },
 
+    populateClassSummaryLevelFilter(entries) {
+      const sel = document.getElementById('cs-level-filter');
+      if (!sel) return;
+      const prev = sel.value || '';
+      const counts = {};
+      (entries || []).forEach((e) => {
+        const key = (e.levelInfo && e.levelInfo.key) || 'OTHER';
+        counts[key] = (counts[key] || 0) + 1;
+      });
+      const options = this.CENTER_CLASS_LEVELS.filter((lvl) => counts[lvl.key] > 0).map(
+        (lvl) => `<option value="${this.escapeHtml(lvl.key)}">${this.escapeHtml(lvl.label)} (${counts[lvl.key]})</option>`
+      );
+      if (counts.OTHER > 0) {
+        options.push(`<option value="OTHER">Cấp độ khác (${counts.OTHER})</option>`);
+      }
+      sel.innerHTML = '<option value="">Tất cả cấp độ</option>' + options.join('');
+      if (prev && counts[prev] > 0) {
+        sel.value = prev;
+      }
+    },
+
     computeClassSummaryEntries() {
       const todayIso = this.getServerToday().iso;
       const classes = (this.state.classes || []).filter((c) => !c.IsDelegatedOnly);
@@ -8215,7 +8570,9 @@
         let todayMarked = 0;
         let nextSession = null;
 
-        for (let s = 1; s <= totalSessions; s++) {
+        const orderedSnos = cached ? this.getOrderedSessionNos(cached) : [];
+        for (let idx = 0; idx < orderedSnos.length; idx++) {
+          const s = orderedSnos[idx];
           const so = sessions[s];
           if (!so || so.isCancelled) continue;
           let sMarked = 0;
@@ -8232,7 +8589,7 @@
             todaySession = Object.assign({}, so, { isMarked: sMarked > 0, markedCount: sMarked, presentCount: sPresent });
             todayMarked = sMarked;
             todayPresent = sPresent;
-          } else if (so.isoDate && so.isoDate > todayIso && !nextSession) {
+          } else if (so.isoDate && so.isoDate > todayIso && (!nextSession || so.isoDate < nextSession.isoDate)) {
             nextSession = so;
           }
         }
@@ -8245,6 +8602,7 @@
         return {
           cls: c,
           ClassID: cid,
+          levelInfo: this.detectClassLevel(c.ClassName, c.Course),
           isActive: isActive,
           totalSessions: totalSessions,
           cancelledCount: cancelledCount,
@@ -8268,6 +8626,7 @@
 
       const isAdmin = this.state.user && this.state.user.Role === 'ADMIN';
       const allEntries = this.computeClassSummaryEntries();
+      this.populateClassSummaryLevelFilter(allEntries);
 
       const activeEntries = allEntries.filter((e) => e.isActive);
       const closedEntries = allEntries.filter((e) => !e.isActive);
@@ -8305,8 +8664,9 @@
       setTxt('cs-pill-missing', todayMissingEntries.length);
       setTxt('cs-pill-closed', closedEntries.length);
 
-      // Lọc theo pill + giáo viên + tìm kiếm
+      // Lọc theo pill + cấp độ + giáo viên + tìm kiếm
       const filter = this.state.classSummaryFilter || 'ALL';
+      const levelKey = ((document.getElementById('cs-level-filter') || {}).value || '').trim();
       const teacherId = ((document.getElementById('cs-teacher-filter') || {}).value || '').trim();
       const q = ((document.getElementById('cs-search') || {}).value || '').trim().toLowerCase();
 
@@ -8316,6 +8676,7 @@
           if (filter === 'CLOSED' && e.isActive) return false;
           if (filter === 'TODAY' && !e.hasToday) return false;
           if (filter === 'TODAY_MISSING' && !e.todayMissing) return false;
+          if (levelKey && (!e.levelInfo || e.levelInfo.key !== levelKey)) return false;
           if (teacherId) {
             const assignedIds = Array.isArray(e.cls.AssignedTeacherIds)
               ? e.cls.AssignedTeacherIds
@@ -8323,17 +8684,15 @@
             if (!assignedIds.includes(teacherId)) return false;
           }
           if (q) {
-            const hay = `${e.cls.ClassName || ''} ${e.cls.Course || ''} ${e.cls.TeacherName || ''} ${e.cls.Room || ''} ${e.cls.CourseBook || ''}`.toLowerCase();
+            const hay = `${e.cls.ClassName || ''} ${e.cls.Course || ''} ${e.cls.TeacherName || ''} ${e.cls.Room || ''} ${e.cls.CourseBook || ''} ${(e.levelInfo && e.levelInfo.label) || ''}`.toLowerCase();
             if (!hay.includes(q)) return false;
           }
           return true;
         })
         .sort((a, b) => {
-          // Đang học (xanh) lên trước, lớp chưa điểm danh hôm nay ưu tiên đầu
+          // Đang học (xanh) lên trước, sau đó sắp xếp theo đúng thứ tự cấp độ của Trung tâm
           if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-          if (a.todayMissing !== b.todayMissing) return a.todayMissing ? -1 : 1;
-          if (a.hasToday !== b.hasToday) return a.hasToday ? -1 : 1;
-          return String(a.cls.ClassName || '').localeCompare(String(b.cls.ClassName || ''));
+          return this.compareClassesByLevel(a.cls, b.cls);
         });
 
       setTxt('cs-result-badge', `${filtered.length} lớp`);

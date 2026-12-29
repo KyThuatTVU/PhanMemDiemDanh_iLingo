@@ -1031,6 +1031,21 @@ function resolveClassSessions_(cls, classSessionRows, userNameMap) {
     };
   }
 
+  const orderedSessionNos = [];
+  for (let s = 1; s <= totalSessions; s++) {
+    orderedSessionNos.push(s);
+  }
+  orderedSessionNos.sort(function (a, b) {
+    const isoA = (sessions[a] && sessions[a].isoDate) || '';
+    const isoB = (sessions[b] && sessions[b].isoDate) || '';
+    if (isoA && isoB && isoA !== isoB) {
+      return isoA < isoB ? -1 : 1;
+    }
+    if (isoA && !isoB) return -1;
+    if (!isoA && isoB) return 1;
+    return a - b;
+  });
+
   const displayRange =
     minIso && maxIso
       ? formatIsoToVnDate_(minIso) + ' - ' + formatIsoToVnDate_(maxIso)
@@ -1049,6 +1064,7 @@ function resolveClassSessions_(cls, classSessionRows, userNameMap) {
     teacherMode: teacherMode,
     scheduleLabel: autoSched.scheduleLabel,
     sessions: sessions,
+    orderedSessionNos: orderedSessionNos,
     hasOverrides: hasOverrides,
     cancelledCount: cancelledCount,
     activeSessionCount: Math.max(0, totalSessions - cancelledCount),

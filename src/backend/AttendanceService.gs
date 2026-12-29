@@ -423,7 +423,7 @@ function computeTeachingStats_(viewerUser, monthFilter, teacherFilter, classFilt
   sessionList.sort(function (a, b) {
     if (a.DateIso !== b.DateIso) return a.DateIso < b.DateIso ? 1 : -1;
     if (a.SessionNo !== b.SessionNo) return b.SessionNo - a.SessionNo;
-    return String(a.ClassName).localeCompare(String(b.ClassName));
+    return compareClassesByLevel_(a, b);
   });
 
   const byTeacher = Object.keys(teacherAgg)
@@ -463,7 +463,7 @@ function computeTeachingStats_(viewerUser, monthFilter, teacherFilter, classFilt
     })
     .sort(function (a, b) {
       if (b.SessionsTaught !== a.SessionsTaught) return b.SessionsTaught - a.SessionsTaught;
-      return String(a.ClassName).localeCompare(String(b.ClassName));
+      return compareClassesByLevel_(a, b);
     });
 
   let totalHoursAll = 0;
@@ -584,7 +584,17 @@ function computeTeacherMonitoring_(preloadedTables) {
     let markedSessionsCount = 0;
     let activeScheduledCount = 0;
 
-    for (let s = 1; s <= totalSessions; s++) {
+    const orderedSnos =
+      Array.isArray(resolved.orderedSessionNos) && resolved.orderedSessionNos.length === totalSessions
+        ? resolved.orderedSessionNos
+        : (function () {
+            const arr = [];
+            for (let k = 1; k <= totalSessions; k++) arr.push(k);
+            return arr;
+          })();
+
+    for (let idx = 0; idx < orderedSnos.length; idx++) {
+      const s = orderedSnos[idx];
       const so = resolved.sessions[s] || {};
       const stMap = classMarks[s] || {};
       const studentIds = Object.keys(stMap);
@@ -853,7 +863,7 @@ function computeTeacherMonitoring_(preloadedTables) {
         const ra = rank(a);
         const rb = rank(b);
         if (ra !== rb) return ra - rb;
-        return String(a.ClassName).localeCompare(String(b.ClassName));
+        return compareClassesByLevel_(a, b);
       });
     const closedClassesCount = classIds.filter(function (cid) {
       return classDetailById[cid] && classDetailById[cid].Status !== 'ACTIVE';
@@ -1229,6 +1239,8 @@ function buildWorkspaceData_(user) {
     });
   }
 
+  classes = sortClassesByCenterOrder_(classes, true);
+
   const allowedClassIds = {};
   classes.forEach(function (c) {
     allowedClassIds[c.ClassID] = true;
@@ -1439,6 +1451,7 @@ function buildWorkspaceData_(user) {
       isDelegatedOnly: !!c.IsDelegatedOnly,
       delegatedSessionNos: c.DelegatedSessionNos || [],
       sessions: sessions,
+      orderedSessionNos: resolved.orderedSessionNos || [],
       students: gridStudents,
     };
   });
@@ -1954,6 +1967,7 @@ function apiGetAttendanceGrid(token, classId) {
       isDelegatedOnly: isDelegatedOnly,
       delegatedSessionNos: delegatedSnos,
       sessions: sessions,
+      orderedSessionNos: resolved.orderedSessionNos || [],
       students: students,
     },
   };
@@ -2471,24 +2485,46 @@ function apiUpdateClassSessionSchedule(token, payload) {
       const finalHours = finalRange ? parseTimeSlotRange_(finalRange).durationHours : 0;
       const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
       const overrideNote = String(payload.overrideNote || '').trim() || ('Buổi học bù / bổ sung ngày ' + formatIsoToShortDate_(newDateIso));
+      const overrideTeacherId = String(payload.teacherId || '').trim();
+      const assignedTeacherIds = getClassAssignedTeacherIds_(cls);
+      const dayTeacherDefault =
+        resolved.teacherMode === 'MULTI' && resolved.dayTeachers && resolved.dayTeachers[dow]
+          ? resolved.dayTeachers[dow]
+          : String(cls.TeacherID || '').trim();
+      const isCoTeacher = !!(overrideTeacherId && assignedTeacherIds.indexOf(overrideTeacherId) !== -1);
+      const isDifferentTeacher = !!(overrideTeacherId && !isCoTeacher && overrideTeacherId !== dayTeacherDefault);
+      const effectiveOriginalTid = isCoTeacher ? overrideTeacherId : dayTeacherDefault;
 
-      recordsToSave.push({
-        SessionKey: cid + '::S' + newSno,
-        ClassID: cid,
-        SessionNo: newSno,
-        SessionDate: "'" + formatIsoToShortDate_(newDateIso),
-        SubstituteTeacher: '',
-        UpdatedBy: auth.user.UserID,
-        UpdatedAt: nowStr,
-        TeacherID: '',
-        TimeSlot: finalRange,
-        DurationHours: finalHours,
-        CustomDateIso: newDateIso,
-        CustomTimeSlot: customTimeSlot,
-        OverrideNote: overrideNote,
-        AllowUnlock: allowUnlock ? 'TRUE' : '',
-        SessionStatus: '',
-      });
+      recordsToSave.push(
+        buildSessionUpsertRecord_(
+          cid,
+          newSno,
+          null,
+          {},
+          {
+            SessionDate: "'" + formatIsoToShortDate_(newDateIso),
+            TeacherID: overrideTeacherId || '',
+            TimeSlot: finalRange,
+            DurationHours: finalHours,
+            CustomDateIso: newDateIso,
+            CustomTimeSlot: customTimeSlot,
+            OverrideNote: overrideNote,
+            AllowUnlock: allowUnlock ? 'TRUE' : '',
+            SessionStatus: '',
+            SubstituteTeacherID: isDifferentTeacher ? overrideTeacherId : '',
+            OriginalTeacherID: effectiveOriginalTid,
+            ProxyType: isDifferentTeacher ? 'SUBSTITUTE' : '',
+            ProxyStatus: isDifferentTeacher ? 'APPROVED' : '',
+            ProxyNote: isDifferentTeacher ? overrideNote : '',
+            ProxyRequestedBy: isDifferentTeacher ? auth.user.UserID : '',
+            ProxyRequestedAt: isDifferentTeacher ? nowStr : '',
+            ProxyApprovedBy: isDifferentTeacher ? auth.user.UserID : '',
+            ProxyApprovedAt: isDifferentTeacher ? nowStr : '',
+          },
+          auth.user.UserID,
+          nowStr
+        )
+      );
       summaryMessage =
         'Đã mở thêm Buổi ' +
         newSno +
@@ -2537,6 +2573,11 @@ function apiUpdateClassSessionSchedule(token, payload) {
       const customDateIso = autoItem.isoDate && newDateIso === autoItem.isoDate ? '' : newDateIso;
       const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
       const overrideNote = String(payload.overrideNote || '').trim();
+      const explicitTeacherId = String(payload.teacherId || '').trim();
+      // Bảo toàn GV phụ trách gốc của buổi khi dời sang thứ khác (đặc biệt quan trọng cho lớp 2 GV theo thứ)
+      const preservedOriginalTid =
+        explicitTeacherId ||
+        String(prev.OriginalTeacherID || effCur.originalTeacherId || effCur.assignedTeacherId || cls.TeacherID || '').trim();
 
       recordsToSave.push(
         buildSessionUpsertRecord_(
@@ -2553,6 +2594,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
             OverrideNote: overrideNote,
             AllowUnlock: allowUnlock ? 'TRUE' : '',
             SessionStatus: '',
+            OriginalTeacherID: customDateIso ? preservedOriginalTid : (prev.SubstituteTeacherID ? preservedOriginalTid : ''),
             CancelledBy: '',
             CancelledAt: '',
           },
@@ -2609,12 +2651,36 @@ function apiUpdateClassSessionSchedule(token, payload) {
       const reasonRaw = String(payload.overrideNote || '').trim();
       const baseShort = formatIsoToShortDate_(baseIso);
       const extendMakeup = payload.extendMakeup !== false;
+      const makeupModeRaw = String(payload.makeupMode || '').trim().toLowerCase();
+      const makeupMode =
+        makeupModeRaw === 'custom' || makeupModeRaw === 'end' || makeupModeRaw === 'none'
+          ? makeupModeRaw
+          : (extendMakeup ? 'end' : 'none');
 
       if (forceCancelExtend || firstMarkedAfter > 0) {
-        // Đánh dấu Buổi sno là NGHỈ (CANCELLED — có dấu xác nhận Admin) + tự động nối thêm 1 buổi bù ở cuối khóa!
-        if (extendMakeup && totalSessions >= maxSessions) {
-          return { ok: false, error: 'Lớp đã đạt tối đa ' + maxSessions + ' buổi — không thể tự kéo dài thêm buổi bù cuối khóa.' };
+        // Đánh dấu Buổi sno là NGHỈ (CANCELLED — có dấu xác nhận Admin) + tùy chọn bù cuối khóa HOẶC bù vào ngày tự chọn trong tuần!
+        if (makeupMode !== 'none' && totalSessions >= maxSessions) {
+          return { ok: false, error: 'Lớp đã đạt tối đa ' + maxSessions + ' buổi — không thể tạo thêm buổi bù mới.' };
         }
+
+        let customMakeupIso = '';
+        let customMakeupStart = '';
+        let customMakeupEnd = '';
+        if (makeupMode === 'custom') {
+          customMakeupIso = normalizeSessionDateIso_(payload.makeupDateIso);
+          if (!customMakeupIso) {
+            return { ok: false, error: 'Vui lòng chọn ngày học bù trong tuần hợp lệ.' };
+          }
+          customMakeupStart = String(payload.makeupStartTime || '').trim();
+          customMakeupEnd = String(payload.makeupEndTime || '').trim();
+          if ((customMakeupStart && !customMakeupEnd) || (!customMakeupStart && customMakeupEnd)) {
+            return { ok: false, error: 'Vui lòng nhập đầy đủ cả Từ giờ và Đến giờ cho buổi bù (hoặc để trống cả hai).' };
+          }
+          if (customMakeupStart && customMakeupEnd && customMakeupEnd <= customMakeupStart) {
+            return { ok: false, error: 'Giờ kết thúc buổi bù (' + customMakeupEnd + ') phải sau Giờ bắt đầu (' + customMakeupStart + ').' };
+          }
+        }
+
         const prevCur = existingBySno[sno] || {};
         recordsToSave.push(
           buildSessionUpsertRecord_(
@@ -2635,7 +2701,84 @@ function apiUpdateClassSessionSchedule(token, payload) {
           )
         );
 
-        if (extendMakeup) {
+        if (makeupMode === 'custom') {
+          const mkDow = getIsoWeekday_(customMakeupIso);
+          let fallbackSlot = { start: baseItem.startTime || '', end: baseItem.endTime || '' };
+          if (autoSched.dayTimes && autoSched.dayTimes[mkDow] && (autoSched.dayTimes[mkDow].start || autoSched.dayTimes[mkDow].end)) {
+            fallbackSlot = autoSched.dayTimes[mkDow];
+          } else if (!fallbackSlot.start && autoSched.weekdays && autoSched.weekdays.length > 0) {
+            fallbackSlot = autoSched.dayTimes[autoSched.weekdays[0]] || { start: '', end: '' };
+          }
+          const defaultRange =
+            fallbackSlot.start && fallbackSlot.end ? fallbackSlot.start + '-' + fallbackSlot.end : '';
+          const inputRange =
+            customMakeupStart && customMakeupEnd ? customMakeupStart + '-' + customMakeupEnd : '';
+          const customTimeSlot = inputRange && inputRange !== defaultRange ? inputRange : '';
+          const finalRange = inputRange || defaultRange || '';
+          const finalHours = finalRange ? parseTimeSlotRange_(finalRange).durationHours : 0;
+          const mkUnlock =
+            payload.makeupAllowUnlock === true || String(payload.makeupAllowUnlock).toUpperCase() === 'TRUE';
+
+          // Mặc định giữ đúng GV phụ trách của buổi bị nghỉ (chuẩn cho lớp 2 GV theo thứ), trừ khi Admin chọn GV khác
+          const baseAssignedTid = String(baseItem.originalTeacherId || baseItem.assignedTeacherId || cls.TeacherID || '').trim();
+          const chosenTeacherId = String(payload.makeupTeacherId || '').trim() || baseAssignedTid;
+          const assignedTeacherIds = getClassAssignedTeacherIds_(cls);
+          const isExternalToClass = !!(chosenTeacherId && assignedTeacherIds.indexOf(chosenTeacherId) === -1);
+          const mkNote =
+            'Bù Buổi ' +
+            sno +
+            ' (nghỉ ' +
+            baseShort +
+            ')' +
+            (reasonRaw ? ' — ' + reasonRaw : '');
+
+          const newSno = totalSessions + 1;
+          nextTotalSessions = newSno;
+
+          recordsToSave.push(
+            buildSessionUpsertRecord_(
+              cid,
+              newSno,
+              null,
+              {},
+              {
+                SessionDate: "'" + formatIsoToShortDate_(customMakeupIso),
+                TeacherID: isExternalToClass ? chosenTeacherId : '',
+                TimeSlot: finalRange,
+                DurationHours: finalHours,
+                CustomDateIso: customMakeupIso,
+                CustomTimeSlot: customTimeSlot,
+                OverrideNote: mkNote,
+                AllowUnlock: mkUnlock ? 'TRUE' : '',
+                SessionStatus: '',
+                OriginalTeacherID: isExternalToClass ? baseAssignedTid : chosenTeacherId,
+                SubstituteTeacherID: isExternalToClass ? chosenTeacherId : '',
+                ProxyType: isExternalToClass ? 'SUBSTITUTE' : '',
+                ProxyStatus: isExternalToClass ? 'APPROVED' : '',
+                ProxyNote: isExternalToClass ? mkNote : '',
+                ProxyRequestedBy: isExternalToClass ? auth.user.UserID : '',
+                ProxyRequestedAt: isExternalToClass ? nowStr : '',
+                ProxyApprovedBy: isExternalToClass ? auth.user.UserID : '',
+                ProxyApprovedAt: isExternalToClass ? nowStr : '',
+              },
+              auth.user.UserID,
+              nowStr
+            )
+          );
+
+          summaryMessage =
+            'Đã khóa Buổi ' +
+            sno +
+            ' (' +
+            formatIsoToVnDate_(baseIso) +
+            ') là NGHỈ và chèn ngay buổi bù (Buổi ' +
+            newSno +
+            ': ' +
+            formatWeekdayVn_(mkDow, true) +
+            ' ' +
+            formatIsoToVnDate_(customMakeupIso) +
+            ') vào đúng thứ tự ngày trên bảng điểm danh.';
+        } else if (makeupMode === 'end') {
           // Tìm ngày kết thúc thực tế lớn nhất hiện tại để nối thêm 1 buổi bù cuối khóa (tự né ngày lễ đã khóa)
           let lastEffIso = baseIso;
           for (let s = 1; s <= totalSessions; s++) {
@@ -2696,7 +2839,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
             sno +
             ' (' +
             formatIsoToVnDate_(baseIso) +
-            ') là NGHỈ (Admin xác nhận, không nối thêm buổi cuối khóa).';
+            ') là NGHỈ (Admin xác nhận, không nối thêm buổi bù).';
         }
       } else {
         // Trường hợp chưa điểm danh các buổi sau -> Đẩy lùi toàn bộ từ buổi sno trở đi theo đúng thứ học cố định
@@ -2821,6 +2964,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
             OverrideNote: '',
             AllowUnlock: '',
             SessionStatus: '',
+            OriginalTeacherID: prev.SubstituteTeacherID ? String(prev.OriginalTeacherID || '') : '',
             CancelledBy: '',
             CancelledAt: '',
             HolidayLockID: '',
@@ -2856,6 +3000,7 @@ function apiUpdateClassSessionSchedule(token, payload) {
               OverrideNote: '',
               AllowUnlock: '',
               SessionStatus: '',
+              OriginalTeacherID: prev.SubstituteTeacherID ? String(prev.OriginalTeacherID || '') : '',
               CancelledBy: '',
               CancelledAt: '',
               HolidayLockID: '',

@@ -55,6 +55,8 @@ function apiGetClasses(token) {
     });
   }
 
+  enriched = sortClassesByCenterOrder_(enriched, true);
+
   return { ok: true, data: enriched };
 }
 
@@ -1052,11 +1054,14 @@ function apiExtendClassSessions(token, payload) {
       const allowUnlock = payload.allowUnlock === true || String(payload.allowUnlock).toUpperCase() === 'TRUE';
       const overrideNote = String(payload.overrideNote || '').trim() || ('Buổi bổ sung ngày ' + formatIsoToShortDate_(newDateIso));
       const overrideTeacherId = String(payload.teacherId || '').trim();
+      const assignedTeacherIds = getClassAssignedTeacherIds_(cls);
       const dayTeacherDefault =
         resolved.teacherMode === 'MULTI' && resolved.dayTeachers && resolved.dayTeachers[dow]
           ? resolved.dayTeachers[dow]
           : String(cls.TeacherID || '').trim();
-      const isDifferentTeacher = !!(overrideTeacherId && overrideTeacherId !== dayTeacherDefault);
+      const isCoTeacher = !!(overrideTeacherId && assignedTeacherIds.indexOf(overrideTeacherId) !== -1);
+      const isDifferentTeacher = !!(overrideTeacherId && !isCoTeacher && overrideTeacherId !== dayTeacherDefault);
+      const effectiveOriginalTid = isCoTeacher ? overrideTeacherId : dayTeacherDefault;
 
       recordsToSave.push({
         SessionKey: cid + '::S' + newSno,
@@ -1075,7 +1080,7 @@ function apiExtendClassSessions(token, payload) {
         AllowUnlock: allowUnlock ? 'TRUE' : '',
         SessionStatus: '',
         SubstituteTeacherID: isDifferentTeacher ? overrideTeacherId : '',
-        OriginalTeacherID: dayTeacherDefault,
+        OriginalTeacherID: effectiveOriginalTid,
         ProxyType: isDifferentTeacher ? 'SUBSTITUTE' : '',
         ProxyStatus: isDifferentTeacher ? 'APPROVED' : '',
         ProxyNote: isDifferentTeacher ? overrideNote : '',

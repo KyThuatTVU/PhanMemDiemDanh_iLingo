@@ -4,7 +4,7 @@
       <div>
         <h1 class="page-header__title">Quản lý lớp chung</h1>
         <p class="page-header__sub">
-          Theo dõi tổng quan toàn bộ lớp học, thống kê số lớp <strong>đang học (màu xanh)</strong>, tiến độ buổi dạy và trạng thái hôm nay.
+          Theo dõi tổng quan toàn bộ lớp học sắp xếp theo đúng lộ trình cấp độ trung tâm, thống kê số lớp <strong>đang học (màu xanh)</strong>, tiến độ buổi dạy và trạng thái hôm nay.
         </p>
       </div>
       <div class="page-header__actions no-print">
@@ -120,6 +120,14 @@
             oninput="App.renderClassSummary()"
           />
         </div>
+        <select
+          id="cs-level-filter"
+          class="form-select"
+          style="width: auto; min-width: 175px;"
+          onchange="App.renderClassSummary()"
+        >
+          <option value="">Tất cả cấp độ</option>
+        </select>
         <select
           id="cs-teacher-filter"
           class="form-select"
