@@ -1264,12 +1264,14 @@ function buildWorkspaceData_(user) {
   });
 
   const marksByClass = {};
+  const cellNotesByClass = {};
   const todayLatest = {};
   const taughtSets = {};
 
   allAttendance.forEach(function (a) {
     const cid = String(a.ClassID || '');
     const st = String(a.Status || '').trim();
+    const noteStr = String(a.Note || '').trim();
     const sid = String(a.StudentID || '');
     const sno = parseInt(a.SessionNo, 10);
 
@@ -1289,6 +1291,11 @@ function buildWorkspaceData_(user) {
       if (!marksByClass[cid]) marksByClass[cid] = {};
       if (!marksByClass[cid][sid]) marksByClass[cid][sid] = {};
       marksByClass[cid][sid][sno] = st;
+      if (noteStr) {
+        if (!cellNotesByClass[cid]) cellNotesByClass[cid] = {};
+        if (!cellNotesByClass[cid][sid]) cellNotesByClass[cid][sid] = {};
+        cellNotesByClass[cid][sid][sno] = noteStr;
+      }
     }
 
     if (String(a.Date) === today && activeStudentKeys[cid + '::' + sid]) {
@@ -1371,6 +1378,7 @@ function buildWorkspaceData_(user) {
 
     const cNotes = notesByClass[cid] || {};
     const cMarks = marksByClass[cid] || {};
+    const cCellNotes = cellNotesByClass[cid] || {};
     const hidePrivateInfo = !!c.IsDelegatedOnly;
     const gridStudents = (activeStudentsByClass[cid] || []).map(function (s, idx) {
       const sid = String(s.StudentID);
@@ -1383,6 +1391,7 @@ function buildWorkspaceData_(user) {
         ParentPhone: hidePrivateInfo ? '' : phone,
         Note: hidePrivateInfo ? '' : (cNotes[sid] || ''),
         marks: cMarks[sid] || {},
+        cellNotes: cCellNotes[sid] || {},
       };
     });
 
@@ -1891,12 +1900,18 @@ function apiGetAttendanceGrid(token, classId) {
     return String(a.ClassID) === cid;
   });
   const marksMap = {};
+  const cellNotesMap = {};
   attRows.forEach(function (a) {
     const sno = parseInt(a.SessionNo, 10);
     if (isNaN(sno) || sno < 1 || sno > totalSessions) return;
     const sid = String(a.StudentID);
     if (!marksMap[sid]) marksMap[sid] = {};
     marksMap[sid][sno] = String(a.Status || '').trim();
+    const noteStr = String(a.Note || '').trim();
+    if (noteStr) {
+      if (!cellNotesMap[sid]) cellNotesMap[sid] = {};
+      cellNotesMap[sid][sno] = noteStr;
+    }
   });
 
   // Danh sách học viên đang học của lớp (ẩn SĐT/ghi chú nếu chỉ được ủy quyền điểm danh hộ 1 buổi)
@@ -1920,6 +1935,7 @@ function apiGetAttendanceGrid(token, classId) {
         ParentPhone: isDelegatedOnly ? '' : phone,
         Note: isDelegatedOnly ? '' : (noteMap[sid] || ''),
         marks: marksMap[sid] || {},
+        cellNotes: cellNotesMap[sid] || {},
       };
     });
 
@@ -2191,6 +2207,16 @@ function apiSaveAttendanceGrid(token, payload) {
     let lastRecordedTeacherId = defaultClassTeacherId;
     let lastRecordedIsPendingProxy = false;
     if (cellsInput.length > 0) {
+      const existingNotesByKey = {};
+      readTable_(APP_CONFIG.SHEETS.ATTENDANCE).forEach(function (a) {
+        if (String(a.ClassID) !== cid) return;
+        const sno = parseInt(a.SessionNo, 10);
+        if (isNaN(sno) || sno < 1 || sno > totalSessions) return;
+        const sid = String(a.StudentID || '').trim();
+        if (!sid) return;
+        existingNotesByKey[cid + '::S' + sno + '::' + sid] = String(a.Note || '').trim();
+      });
+
       const attRecords = [];
       const touchedTaughtSessions = {};
       cellsInput.forEach(function (c) {
@@ -2199,6 +2225,9 @@ function apiSaveAttendanceGrid(token, payload) {
         if (!sid || isNaN(sno) || sno < 1 || sno > totalSessions) return;
         if (!isAdmin && !classStudentIds[sid]) return;
         const stVal = String(c.status || '').trim();
+        const cellKey = cid + '::S' + sno + '::' + sid;
+        const noteVal =
+          c.note !== undefined ? String(c.note || '').trim() : (existingNotesByKey[cellKey] || '');
         const effItem = resolved.configured ? resolved.sessions[sno] : null;
         attRecords.push({
           AttendanceID: generateId_('ATT'),
@@ -2206,7 +2235,7 @@ function apiSaveAttendanceGrid(token, payload) {
           ClassID: cid,
           StudentID: sid,
           Status: stVal,
-          Note: '',
+          Note: noteVal,
           MarkedBy: curUserId,
           Timestamp: nowStr,
           SessionNo: sno,

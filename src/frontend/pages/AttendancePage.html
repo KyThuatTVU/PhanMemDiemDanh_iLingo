@@ -120,10 +120,13 @@
           <button type="button" class="att-brush-btn" data-brush="" onclick="App.setGridBrush('')">
             <i class="bi bi-eraser"></i> Xóa ô
           </button>
+          <button type="button" class="att-brush-btn" data-brush="note" onclick="App.setGridBrush('note')" title="Bấm vào ô để thêm/xem lý do vắng hoặc đi trễ của riêng buổi đó">
+            <i class="bi bi-chat-left-text"></i> Ghi chú buổi
+          </button>
         </div>
         <div class="att-brush-hint">
           <i class="bi bi-info-circle"></i>
-          Bấm nút <strong>✓</strong> ở dòng buổi để đánh dấu có mặt cả lớp
+          Bấm <strong>✓</strong> ở dòng buổi để đánh dấu cả lớp • <strong>Chuột phải</strong> (hoặc chọn <strong>Ghi chú buổi</strong>) để ghi lý do vắng/trễ
         </div>
       </div>
     </div>
@@ -187,11 +190,38 @@
       <!-- Tóm tắt số buổi thực dạy theo từng GV trong khóa (hiện khi lớp nhiều GV hoặc có dạy thế) -->
       <div id="att-teacher-summary-bar" class="att-teacher-summary hidden"></div>
 
-      <!-- Lưới điểm danh (cuộn ngang mượt, ghim cột STT & Họ tên bên trái) -->
-      <div id="att-grid-wrap" class="att-grid-wrap">
-        <div class="empty-state">
-          <i class="bi bi-calendar2-check"></i>
-          Chọn lớp học phía trên để mở bảng điểm danh.
+      <!-- Lưới điểm danh (cuộn ngang mượt, ghim cột STT & Họ tên bên trái + thanh cuộn ngang nổi luôn hiển thị) -->
+      <div class="att-grid-sticky-shell">
+        <div id="att-grid-wrap" class="att-grid-wrap">
+          <div class="empty-state">
+            <i class="bi bi-calendar2-check"></i>
+            Chọn lớp học phía trên để mở bảng điểm danh.
+          </div>
+        </div>
+        <div id="att-hscroll-sticky" class="att-hscroll-sticky hidden no-print" aria-label="Thanh cuộn ngang bảng điểm danh">
+          <button
+            type="button"
+            id="att-hscroll-left"
+            class="att-hscroll-btn"
+            title="Cuộn sang trái"
+            aria-label="Cuộn sang trái"
+            onclick="App.scrollAttendanceGridBy(-240)"
+          >
+            <i class="bi bi-chevron-left"></i>
+          </button>
+          <div id="att-hscroll-track" class="att-hscroll-track">
+            <div id="att-hscroll-spacer" class="att-hscroll-spacer"></div>
+          </div>
+          <button
+            type="button"
+            id="att-hscroll-right"
+            class="att-hscroll-btn"
+            title="Cuộn sang phải"
+            aria-label="Cuộn sang phải"
+            onclick="App.scrollAttendanceGridBy(240)"
+          >
+            <i class="bi bi-chevron-right"></i>
+          </button>
         </div>
       </div>
 
@@ -763,6 +793,57 @@
         <div style="display: flex; gap: 8px; margin-left: auto;">
           <button type="button" class="btn-hk-outline" onclick="App.closeDelegateSessionModal()">Hủy</button>
           <button id="ds-submit-btn" type="submit" class="btn-hk">Gửi nhờ dạy thế</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Hộp thoại Ghi chú lý do theo từng buổi (cho từng ô điểm danh) -->
+<div id="modal-cell-note" class="modal-backdrop hidden" onclick="App.handleCellNoteBackdropClose(event)">
+  <div class="modal-card" style="max-width: 440px;" role="dialog" aria-modal="true" aria-labelledby="cn-title">
+    <div class="modal-head">
+      <h3 id="cn-title" class="modal-title"><i class="bi bi-chat-left-text-fill" style="color: #d97706;"></i> Lý do / Ghi chú buổi học</h3>
+      <button type="button" class="btn-hk-outline btn-sm" onclick="App.closeCellNoteModal()">
+        <i class="bi bi-x-lg"></i>
+      </button>
+    </div>
+
+    <form id="cn-form" onsubmit="App.handleSaveCellNoteModal(event)">
+      <div class="modal-body" style="padding: 14px 20px;">
+        <div id="cn-meta" class="sa-info-box" style="margin-bottom: 12px;"></div>
+        <div id="cn-readonly-banner" class="hidden" style="margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12.5px;"></div>
+
+        <label class="form-label" for="cn-text">Lý do vắng / đi trễ / ghi chú riêng buổi này</label>
+        <textarea
+          id="cn-text"
+          class="form-control"
+          rows="3"
+          maxlength="300"
+          placeholder="VD: Phụ huynh xin nghỉ vì bé bị sốt, đi khám bệnh, gia đình có việc..."
+        ></textarea>
+
+        <div id="cn-quick-chips" class="cn-quick-chips">
+          <button type="button" class="cn-chip" onclick="App.pickCellNoteChip('Bị ốm')">Bị ốm</button>
+          <button type="button" class="cn-chip" onclick="App.pickCellNoteChip('Gia đình có việc')">Gia đình có việc</button>
+          <button type="button" class="cn-chip" onclick="App.pickCellNoteChip('Đi học trễ')">Đi học trễ</button>
+          <button type="button" class="cn-chip" onclick="App.pickCellNoteChip('Thi ở trường')">Thi ở trường</button>
+          <button type="button" class="cn-chip" onclick="App.pickCellNoteChip('Bận lịch học khác')">Bận lịch học khác</button>
+          <button type="button" class="cn-chip" onclick="App.pickCellNoteChip('Chưa báo trước')">Chưa báo trước</button>
+        </div>
+
+        <div id="cn-hint" style="margin-top: 8px; font-size: 12px; color: var(--hk-muted);">
+          Sau khi bấm <strong>Cập nhật</strong>, nhớ bấm <strong>Lưu điểm danh</strong> để lưu lên hệ thống.
+        </div>
+      </div>
+
+      <div class="modal-footer" style="justify-content: space-between; gap: 8px;">
+        <button type="button" id="cn-clear-btn" class="btn-soft-danger btn-sm hidden" onclick="App.handleClearCellNoteModal()">
+          <i class="bi bi-trash"></i> Xóa ghi chú
+        </button>
+        <div style="display: flex; gap: 8px; margin-left: auto;">
+          <button type="button" class="btn-hk-outline" id="cn-cancel-btn" onclick="App.closeCellNoteModal()">Hủy</button>
+          <button type="submit" class="btn-hk" id="cn-save-btn">Cập nhật</button>
         </div>
       </div>
     </form>

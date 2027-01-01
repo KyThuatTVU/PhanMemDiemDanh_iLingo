@@ -56,6 +56,7 @@
       gridBrush: 'cycle',
       attViewMode: window.innerWidth <= 767 ? 'single' : 'grid',
       selectedSessionNo: 1,
+      cellNoteTarget: null,
       dirtyCells: {},
       dirtySessions: {},
       dirtyNotes: {},
@@ -586,6 +587,7 @@
         shell.classList.toggle('drawer-open');
       } else {
         shell.classList.toggle('sidebar-collapsed');
+        setTimeout(() => this.syncAttendanceHScroll(), 280);
       }
     },
 
@@ -2761,6 +2763,12 @@
           : students
               .map((st, idx) => {
                 const status = (st.marks && st.marks[curS]) || '';
+                const cellNote = (st.cellNotes && st.cellNotes[curS]) || '';
+                const showSessionNote =
+                  status === 'Đi trễ' ||
+                  status === 'Vắng có phép' ||
+                  status === 'Vắng không phép' ||
+                  !!cellNote;
                 const totalAbs = this.countStudentAbsences(st, total);
                 const cardCls =
                   status === 'Có mặt'
@@ -2803,12 +2811,26 @@
                       </button>
                     </div>
 
+                    <div id="ssnote-wrap-${idx}" class="att-single-session-note-row ${showSessionNote ? '' : 'hidden'}">
+                      <i class="bi bi-chat-left-text-fill" title="Lý do riêng buổi ${curS}"></i>
+                      <input
+                        id="ssnote-${idx}"
+                        type="text"
+                        class="form-control"
+                        maxlength="300"
+                        placeholder="Lý do buổi ${curS} (VD: bị ốm, gia đình có việc)..."
+                        value="${this.escapeHtml(cellNote)}"
+                        ${disAttr ? 'readonly' : ''}
+                        oninput="App.updateStudentSessionNote(${idx}, ${curS}, this.value)"
+                      />
+                    </div>
+
                     <div class="att-single-note-row">
                       <input
                         type="text"
                         class="form-control"
                         style="padding: 6px 10px; font-size: 13px;"
-                        placeholder="Ghi chú học viên..."
+                        placeholder="Ghi chú chung cả khóa..."
                         value="${this.escapeHtml(st.Note || '')}"
                         ${noteReadonly}
                         oninput="App.updateStudentCourseNote(${idx}, this.value)"
@@ -2899,12 +2921,27 @@
       const next = current === status ? '' : status;
       st.marks[curS] = next;
 
-      this.state.dirtyCells[`${st.StudentID}::${curS}`] = {
+      const key = `${st.StudentID}::${curS}`;
+      const prevDirty = this.state.dirtyCells[key] || {};
+      const entry = {
         studentId: st.StudentID,
         sessionNo: curS,
         status: next,
       };
+      if (prevDirty.note !== undefined) entry.note = prevDirty.note;
+      this.state.dirtyCells[key] = entry;
       this.setAttendanceDirty(true);
+
+      const snWrap = document.getElementById(`ssnote-wrap-${studentIdx}`);
+      if (snWrap) {
+        const curCellNote = (st.cellNotes && st.cellNotes[curS]) || '';
+        const shouldShow =
+          next === 'Đi trễ' ||
+          next === 'Vắng có phép' ||
+          next === 'Vắng không phép' ||
+          !!curCellNote;
+        snWrap.classList.toggle('hidden', !shouldShow);
+      }
 
       // Cập nhật trực tiếp thẻ học viên (không giật cuộn)
       const card = document.getElementById(`scard-${studentIdx}`);
@@ -3116,6 +3153,7 @@
       if (students.length === 0) {
         wrap.innerHTML =
           '<div class="empty-state"><i class="bi bi-people"></i>Lớp này chưa có học viên nào.</div>';
+        this.syncAttendanceHScroll();
         return;
       }
 
@@ -3355,19 +3393,33 @@
                       ? 'att-col--invalid'
                       : 'att-col--locked';
             const lockedBtnCls = lockState.editable ? '' : 'is-locked';
+            const cellNote = (st.cellNotes && st.cellNotes[s]) || '';
+            const hasNoteCls = cellNote ? 'has-note' : '';
             const cellSym = lockState.state === 'cancelled' ? '—' : disp.symbol;
-            const titleTxt = lockState.editable
-              ? `${st.FullName} • Buổi ${s}: ${disp.title}`
-              : lockState.reason;
+            const noteTipPart = cellNote ? `\n• Lý do: ${cellNote}` : '';
+            const actionHint = lockState.editable
+              ? '\n(Chuột phải để ghi/sửa lý do buổi này)'
+              : cellNote
+                ? '\n(Bấm vào ô để xem đầy đủ ghi chú)'
+                : '';
+            const titleTxt =
+              (lockState.editable
+                ? `${st.FullName} • Buổi ${s}: ${disp.title}`
+                : lockState.reason) +
+              noteTipPart +
+              actionHint;
 
             markTds += `
               <td class="att-session-col ${sepCls} ${colStateCls}" style="text-align: center;">
                 <button
                   id="cell-${idx}-${s}"
                   type="button"
-                  class="att-cell-btn ${disp.cls} ${lockedBtnCls}"
+                  class="att-cell-btn ${disp.cls} ${lockedBtnCls} ${hasNoteCls}"
                   title="${this.escapeHtml(titleTxt)}"
+                  data-sidx="${idx}"
+                  data-sno="${s}"
                   onclick="App.toggleGridCell(${idx}, ${s})"
+                  oncontextmenu="App.openCellNoteModal(event, ${idx}, ${s})"
                 >${cellSym}</button>
               </td>`;
           }
@@ -3386,10 +3438,11 @@
                 <span id="absent-${idx}" class="att-absent-badge ${absentCount > 0 ? 'att-absent-badge--warn' : ''}">${absentCount}</span>
               </td>
               <td class="att-note-col">
+                <div id="note-chips-${idx}" class="att-note-chips">${this.buildStudentNoteChipsHtml(idx)}</div>
                 <input
                   type="text"
                   class="grid-note-input"
-                  placeholder="${isDelegatedOnly ? '—' : 'Ghi chú...'}"
+                  placeholder="${isDelegatedOnly ? '—' : 'Ghi chú chung cả khóa...'}"
                   value="${this.escapeHtml(st.Note || '')}"
                   ${isClosed || isDelegatedOnly ? 'readonly' : ''}
                   oninput="App.updateStudentCourseNote(${idx}, this.value)"
@@ -3440,6 +3493,188 @@
             ${bodyRows}
           </tbody>
         </table>`;
+
+      this.initAttendanceHScroll();
+      requestAnimationFrame(() => this.syncAttendanceHScroll());
+    },
+
+    initAttendanceHScroll() {
+      const wrap = document.getElementById('att-grid-wrap');
+      const track = document.getElementById('att-hscroll-track');
+      if (!wrap || !track) return;
+
+      if (!this._attHScrollBound) {
+        this._attHScrollBound = true;
+
+        wrap.addEventListener(
+          'scroll',
+          () => {
+            if (Math.abs(track.scrollLeft - wrap.scrollLeft) > 0.5) {
+              track.scrollLeft = wrap.scrollLeft;
+            }
+            this.updateAttendanceHScrollButtons();
+          },
+          { passive: true }
+        );
+
+        track.addEventListener(
+          'scroll',
+          () => {
+            if (Math.abs(wrap.scrollLeft - track.scrollLeft) > 0.5) {
+              wrap.scrollLeft = track.scrollLeft;
+            }
+            this.updateAttendanceHScrollButtons();
+          },
+          { passive: true }
+        );
+
+        window.addEventListener('resize', () => this.syncAttendanceHScroll(), { passive: true });
+
+        if (typeof ResizeObserver === 'function') {
+          this._attHScrollResizeObs = new ResizeObserver(() => this.syncAttendanceHScroll());
+          this._attHScrollResizeObs.observe(wrap);
+        }
+
+        // Tooltip nổi hiện tức thì khi rê chuột vào ô có ghi chú hoặc ô buổi nghỉ
+        wrap.addEventListener('pointerover', (e) => {
+          const btn = e.target && e.target.closest ? e.target.closest('.att-cell-btn') : null;
+          if (!btn || !wrap.contains(btn)) return;
+          this.showAttCellTooltip(btn);
+        });
+        wrap.addEventListener('pointerout', (e) => {
+          const btn = e.target && e.target.closest ? e.target.closest('.att-cell-btn') : null;
+          if (!btn) return;
+          const rel = e.relatedTarget;
+          if (rel && btn.contains(rel)) return;
+          this.hideAttCellTooltip();
+        });
+        wrap.addEventListener('scroll', () => this.hideAttCellTooltip(), { passive: true });
+      }
+
+      if (this._attHScrollResizeObs) {
+        if (this._attHScrollObservedTable) {
+          this._attHScrollResizeObs.unobserve(this._attHScrollObservedTable);
+          this._attHScrollObservedTable = null;
+        }
+        const table = document.getElementById('att-grid-table');
+        if (table) {
+          this._attHScrollResizeObs.observe(table);
+          this._attHScrollObservedTable = table;
+        }
+      }
+    },
+
+    syncAttendanceHScroll() {
+      const wrap = document.getElementById('att-grid-wrap');
+      const bar = document.getElementById('att-hscroll-sticky');
+      const track = document.getElementById('att-hscroll-track');
+      const spacer = document.getElementById('att-hscroll-spacer');
+      if (!wrap || !bar || !track || !spacer) return;
+
+      const table = document.getElementById('att-grid-table');
+      if (!table || window.innerWidth <= 767) {
+        bar.classList.add('hidden');
+        return;
+      }
+
+      if (wrap.clientWidth === 0) return;
+
+      const maxWrap = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
+      if (maxWrap <= 2) {
+        bar.classList.add('hidden');
+        return;
+      }
+
+      bar.classList.remove('hidden');
+      const trackWidth = track.clientWidth;
+      if (trackWidth === 0) return;
+      spacer.style.width = `${Math.ceil(trackWidth + maxWrap)}px`;
+      if (Math.abs(track.scrollLeft - wrap.scrollLeft) > 1) {
+        track.scrollLeft = wrap.scrollLeft;
+      }
+      this.updateAttendanceHScrollButtons();
+    },
+
+    updateAttendanceHScrollButtons() {
+      const wrap = document.getElementById('att-grid-wrap');
+      const leftBtn = document.getElementById('att-hscroll-left');
+      const rightBtn = document.getElementById('att-hscroll-right');
+      if (!wrap) return;
+      const maxWrap = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
+      if (leftBtn) leftBtn.disabled = wrap.scrollLeft <= 1;
+      if (rightBtn) rightBtn.disabled = wrap.scrollLeft >= maxWrap - 1;
+    },
+
+    scrollAttendanceGridBy(delta) {
+      const wrap = document.getElementById('att-grid-wrap');
+      if (!wrap) return;
+      wrap.scrollBy({ left: delta, behavior: 'smooth' });
+    },
+
+    showAttCellTooltip(btn) {
+      const g = this.state.gridData;
+      if (!g || !btn) return;
+      const idx = parseInt(btn.dataset.sidx, 10);
+      const sno = parseInt(btn.dataset.sno, 10);
+      if (isNaN(idx) || isNaN(sno)) return;
+      const st = g.students && g.students[idx];
+      if (!st) return;
+      const sObj = (g.sessions && g.sessions[sno]) || {};
+      const cellNote = String((st.cellNotes && st.cellNotes[sno]) || '').trim();
+      const lockState = this.getSessionLockState(sno);
+
+      if (!cellNote && lockState.state !== 'cancelled') {
+        this.hideAttCellTooltip();
+        return;
+      }
+
+      let tip = document.getElementById('att-cell-tooltip');
+      if (!tip) {
+        tip = document.createElement('div');
+        tip.id = 'att-cell-tooltip';
+        tip.className = 'att-cell-tooltip hidden';
+        document.body.appendChild(tip);
+      }
+
+      const dateTxt = sObj.date ? ` (${sObj.date})` : '';
+      if (lockState.state === 'cancelled') {
+        const reasonTxt = sObj.overrideNote || 'Đã khóa nghỉ';
+        const adminTxt = sObj.cancelledByName ? ` • Admin: ${sObj.cancelledByName}` : '';
+        tip.innerHTML =
+          `<div class="att-cell-tooltip__head">Buổi ${sno}${this.escapeHtml(dateTxt)} • NGHỈ</div>` +
+          `<div class="att-cell-tooltip__body">${this.escapeHtml(reasonTxt)}${this.escapeHtml(adminTxt)}</div>`;
+      } else {
+        const status = (st.marks && st.marks[sno]) || '';
+        const disp = this.getStatusDisplay(status);
+        const hintTxt = lockState.editable ? 'Chuột phải để sửa lý do' : 'Bấm vào ô để xem đầy đủ';
+        tip.innerHTML =
+          `<div class="att-cell-tooltip__head">${this.escapeHtml(st.FullName)} • Buổi ${sno}${this.escapeHtml(dateTxt)} (${this.escapeHtml(disp.title)})</div>` +
+          `<div class="att-cell-tooltip__body">${this.escapeHtml(cellNote)}</div>` +
+          `<div class="att-cell-tooltip__hint">${hintTxt}</div>`;
+      }
+
+      tip.classList.remove('hidden');
+      const rect = btn.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      let top = rect.top - tipRect.height - 8;
+      if (left < 8) left = 8;
+      if (left + tipRect.width > window.innerWidth - 8) {
+        left = window.innerWidth - tipRect.width - 8;
+      }
+      if (top < 8) {
+        top = rect.bottom + 8;
+      }
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+      if (btn.hasAttribute('title')) {
+        btn.removeAttribute('title');
+      }
+    },
+
+    hideAttCellTooltip() {
+      const tip = document.getElementById('att-cell-tooltip');
+      if (tip) tip.classList.add('hidden');
     },
 
     updateCellDom(studentIdx, sessionNo) {
@@ -3450,11 +3685,26 @@
 
       const status = (st.marks && st.marks[sessionNo]) || '';
       const disp = this.getStatusDisplay(status);
+      const lockState = this.getSessionLockState(sessionNo);
+      const cellNote = (st.cellNotes && st.cellNotes[sessionNo]) || '';
       const btn = document.getElementById(`cell-${studentIdx}-${sessionNo}`);
       if (btn) {
-        btn.className = `att-cell-btn ${disp.cls}`.trim();
-        btn.textContent = disp.symbol;
-        btn.title = `${st.FullName} • Buổi ${sessionNo}: ${disp.title}`;
+        const lockedCls = lockState.editable ? '' : 'is-locked';
+        const hasNoteCls = cellNote ? 'has-note' : '';
+        btn.className = `att-cell-btn ${disp.cls} ${lockedCls} ${hasNoteCls}`.trim();
+        btn.textContent = lockState.state === 'cancelled' ? '—' : disp.symbol;
+        const noteTipPart = cellNote ? `\n• Lý do: ${cellNote}` : '';
+        const actionHint = lockState.editable
+          ? '\n(Chuột phải để ghi/sửa lý do buổi này)'
+          : cellNote
+            ? '\n(Bấm vào ô để xem đầy đủ ghi chú)'
+            : '';
+        btn.title =
+          (lockState.editable
+            ? `${st.FullName} • Buổi ${sessionNo}: ${disp.title}`
+            : lockState.reason) +
+          noteTipPart +
+          actionHint;
       }
 
       const absentCount = this.countStudentAbsences(st, g.totalSessions || 16);
@@ -3468,17 +3718,52 @@
       if (colEl) {
         colEl.textContent = this.getSessionPresentText(sessionNo);
       }
+
+      const chipsEl = document.getElementById(`note-chips-${studentIdx}`);
+      if (chipsEl) {
+        chipsEl.innerHTML = this.buildStudentNoteChipsHtml(studentIdx);
+      }
+    },
+
+    buildStudentNoteChipsHtml(studentIdx) {
+      const g = this.state.gridData;
+      if (!g || !g.students || !g.students[studentIdx]) return '';
+      const st = g.students[studentIdx];
+      if (!st.cellNotes) return '';
+      const sessions = g.sessions || {};
+      const orderedSnos = this.getOrderedSessionNos(g);
+      const parts = [];
+      for (let i = 0; i < orderedSnos.length; i++) {
+        const s = orderedSnos[i];
+        const note = String(st.cellNotes[s] || '').trim();
+        if (!note) continue;
+        const sDate = (sessions[s] && sessions[s].date) || '';
+        const label = sDate ? `B${s} (${sDate})` : `B${s}`;
+        parts.push(
+          `<button type="button" class="att-note-chip" title="Bấm để xem/sửa lý do buổi ${s}" onclick="App.openCellNoteModal(event, ${studentIdx}, ${s})"><strong>${this.escapeHtml(label)}:</strong><span>${this.escapeHtml(note)}</span></button>`
+        );
+      }
+      return parts.join('');
     },
 
     toggleGridCell(studentIdx, sessionNo) {
       const g = this.state.gridData;
       if (!g || !g.students[studentIdx]) return;
-      const lockState = this.getSessionLockState(sessionNo);
-      if (!lockState.editable) {
-        this.toast(lockState.reason, 'warning');
+      if (this.state.gridBrush === 'note') {
+        this.openCellNoteModal(null, studentIdx, sessionNo);
         return;
       }
       const st = g.students[studentIdx];
+      const lockState = this.getSessionLockState(sessionNo);
+      if (!lockState.editable) {
+        const curNote = (st.cellNotes && st.cellNotes[sessionNo]) || '';
+        if (curNote) {
+          this.openCellNoteModal(null, studentIdx, sessionNo);
+        } else {
+          this.toast(lockState.reason, 'warning');
+        }
+        return;
+      }
       if (!st.marks) st.marks = {};
 
       const current = st.marks[sessionNo] || '';
@@ -3491,13 +3776,158 @@
       }
 
       st.marks[sessionNo] = next;
-      this.state.dirtyCells[`${st.StudentID}::${sessionNo}`] = {
+      const key = `${st.StudentID}::${sessionNo}`;
+      const prevDirty = this.state.dirtyCells[key] || {};
+      const entry = {
         studentId: st.StudentID,
         sessionNo: sessionNo,
         status: next,
       };
+      if (prevDirty.note !== undefined) entry.note = prevDirty.note;
+      this.state.dirtyCells[key] = entry;
       this.setAttendanceDirty(true);
       this.updateCellDom(studentIdx, sessionNo);
+    },
+
+    updateStudentSessionNote(studentIdx, sessionNo, value) {
+      const g = this.state.gridData;
+      if (!g || !g.students[studentIdx]) return;
+      const lockState = this.getSessionLockState(sessionNo);
+      if (!lockState.editable) return;
+      const st = g.students[studentIdx];
+      if (!st.cellNotes) st.cellNotes = {};
+      const cleaned = String(value || '').slice(0, 300);
+      st.cellNotes[sessionNo] = cleaned;
+      const key = `${st.StudentID}::${sessionNo}`;
+      this.state.dirtyCells[key] = {
+        studentId: st.StudentID,
+        sessionNo: sessionNo,
+        status: (st.marks && st.marks[sessionNo]) || '',
+        note: cleaned.trim(),
+      };
+      this.setAttendanceDirty(true);
+    },
+
+    openCellNoteModal(event, studentIdx, sessionNo) {
+      this.hideAttCellTooltip();
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const g = this.state.gridData;
+      if (!g || !g.students[studentIdx]) return;
+      const st = g.students[studentIdx];
+      const lockState = this.getSessionLockState(sessionNo);
+      const curNote = (st.cellNotes && st.cellNotes[sessionNo]) || '';
+
+      if (!lockState.editable && !curNote) {
+        this.toast(lockState.reason || 'Buổi này đã khóa và chưa có ghi chú.', 'warning');
+        return;
+      }
+
+      const sObj = (g.sessions && g.sessions[sessionNo]) || {};
+      const status = (st.marks && st.marks[sessionNo]) || '';
+      const disp = this.getStatusDisplay(status);
+      const dateTxt = sObj.date ? ` • Ngày ${sObj.date}` : '';
+
+      this.state.cellNoteTarget = { studentIdx, sessionNo, editable: !!lockState.editable };
+
+      const metaEl = document.getElementById('cn-meta');
+      if (metaEl) {
+        metaEl.innerHTML = `
+          <div><strong>${this.escapeHtml(st.FullName)}</strong></div>
+          <div style="font-size: 12.5px; color: var(--hk-muted);">
+            Buổi <strong>${sessionNo}</strong>${this.escapeHtml(dateTxt)} • Trạng thái: <strong>${this.escapeHtml(disp.title)}</strong>
+          </div>`;
+      }
+
+      const roBanner = document.getElementById('cn-readonly-banner');
+      const txtEl = document.getElementById('cn-text');
+      const chipsEl = document.getElementById('cn-quick-chips');
+      const hintEl = document.getElementById('cn-hint');
+      const clearBtn = document.getElementById('cn-clear-btn');
+      const saveBtn = document.getElementById('cn-save-btn');
+      const cancelBtn = document.getElementById('cn-cancel-btn');
+
+      if (txtEl) {
+        txtEl.value = curNote;
+        txtEl.readOnly = !lockState.editable;
+      }
+      if (roBanner) {
+        if (lockState.editable) {
+          roBanner.classList.add('hidden');
+        } else {
+          roBanner.textContent = lockState.reason || 'Buổi học đã khóa — chỉ xem ghi chú.';
+          roBanner.classList.remove('hidden');
+        }
+      }
+      if (chipsEl) chipsEl.classList.toggle('hidden', !lockState.editable);
+      if (hintEl) hintEl.classList.toggle('hidden', !lockState.editable);
+      if (clearBtn) clearBtn.classList.toggle('hidden', !(lockState.editable && curNote));
+      if (saveBtn) saveBtn.classList.toggle('hidden', !lockState.editable);
+      if (cancelBtn) cancelBtn.textContent = lockState.editable ? 'Hủy' : 'Đóng';
+
+      const modal = document.getElementById('modal-cell-note');
+      if (modal) modal.classList.remove('hidden');
+      if (txtEl && lockState.editable) {
+        setTimeout(() => {
+          txtEl.focus();
+          txtEl.setSelectionRange(txtEl.value.length, txtEl.value.length);
+        }, 30);
+      }
+    },
+
+    closeCellNoteModal() {
+      const modal = document.getElementById('modal-cell-note');
+      if (modal) modal.classList.add('hidden');
+      this.state.cellNoteTarget = null;
+    },
+
+    handleCellNoteBackdropClose(event) {
+      if (event.target && event.target.id === 'modal-cell-note') {
+        this.closeCellNoteModal();
+      }
+    },
+
+    pickCellNoteChip(text) {
+      const txtEl = document.getElementById('cn-text');
+      if (!txtEl || txtEl.readOnly) return;
+      const cur = txtEl.value.trim();
+      if (!cur) {
+        txtEl.value = text;
+      } else if (!cur.toLowerCase().includes(text.toLowerCase())) {
+        txtEl.value = `${cur}; ${text}`.slice(0, 300);
+      }
+      txtEl.focus();
+    },
+
+    handleSaveCellNoteModal(event) {
+      event.preventDefault();
+      const target = this.state.cellNoteTarget;
+      if (!target || !target.editable) {
+        this.closeCellNoteModal();
+        return;
+      }
+      const txtEl = document.getElementById('cn-text');
+      const val = (txtEl ? txtEl.value : '').trim();
+      this.updateStudentSessionNote(target.studentIdx, target.sessionNo, val);
+      this.updateCellDom(target.studentIdx, target.sessionNo);
+      this.closeCellNoteModal();
+      this.toast(
+        val
+          ? `Đã cập nhật lý do buổi ${target.sessionNo} — bấm Lưu điểm danh để lưu.`
+          : `Đã xóa lý do buổi ${target.sessionNo} — bấm Lưu điểm danh để lưu.`,
+        'info'
+      );
+    },
+
+    handleClearCellNoteModal() {
+      const target = this.state.cellNoteTarget;
+      if (!target || !target.editable) return;
+      this.updateStudentSessionNote(target.studentIdx, target.sessionNo, '');
+      this.updateCellDom(target.studentIdx, target.sessionNo);
+      this.closeCellNoteModal();
+      this.toast(`Đã xóa lý do buổi ${target.sessionNo} — bấm Lưu điểm danh để lưu.`, 'info');
     },
 
     fillSessionPresent(sessionNo) {
@@ -3525,11 +3955,15 @@
         }
         if (target !== cur) {
           st.marks[sessionNo] = target;
-          this.state.dirtyCells[`${st.StudentID}::${sessionNo}`] = {
+          const key = `${st.StudentID}::${sessionNo}`;
+          const prevDirty = this.state.dirtyCells[key] || {};
+          const entry = {
             studentId: st.StudentID,
             sessionNo: sessionNo,
             status: target,
           };
+          if (prevDirty.note !== undefined) entry.note = prevDirty.note;
+          this.state.dirtyCells[key] = entry;
           this.updateCellDom(idx, sessionNo);
         }
       });
@@ -4920,7 +5354,19 @@
 
         const absCnt = this.countStudentAbsences(st, total);
         setCell(r, absCol, absCnt, absCnt > 0 ? 15 : 10, 'n');
-        setCell(r, noteCol, st.Note || '', 11, 's');
+        const noteParts = [];
+        if (String(st.Note || '').trim()) noteParts.push(String(st.Note || '').trim());
+        if (st.cellNotes) {
+          for (let colIdx = 0; colIdx < orderedSnos.length; colIdx++) {
+            const s = orderedSnos[colIdx];
+            const cn = String(st.cellNotes[s] || '').trim();
+            if (!cn) continue;
+            const sDate = (sessions[s] && sessions[s].date) || '';
+            const label = sDate ? `B${s} (${sDate})` : `B${s}`;
+            noteParts.push(`${label}: ${cn}`);
+          }
+        }
+        setCell(r, noteCol, noteParts.join(' | '), 11, 's');
       });
 
       // Ghi chú chung dưới danh sách học viên (nếu có)

@@ -19,6 +19,7 @@
     padding: 0;
     max-width: 100%;
     overflow-x: hidden;
+    overflow-x: clip;
     background: var(--hk-bg);
     color: var(--hk-text);
     font-family: var(--font-body);
@@ -1747,6 +1748,11 @@
     cursor: not-allowed;
   }
 
+  .att-cell-btn.is-locked.has-note {
+    cursor: pointer;
+    opacity: 0.85;
+  }
+
   .att-cell-btn.is-locked:hover {
     transform: none;
     border-color: var(--hk-border);
@@ -1807,6 +1813,7 @@
 
   .att-sheet-card {
     overflow: hidden;
+    overflow: clip;
   }
 
   .att-sheet-head {
@@ -1866,6 +1873,10 @@
     white-space: nowrap;
   }
 
+  .att-grid-sticky-shell {
+    position: relative;
+  }
+
   .att-grid-wrap {
     width: 100%;
     max-height: max(360px, calc(100vh - var(--hk-topbar-h) - 190px));
@@ -1874,6 +1885,95 @@
     overscroll-behavior-x: contain;
     position: relative;
     background: var(--hk-surface);
+  }
+
+  /* Ẩn thanh cuộn ngang gốc ở đáy bảng (trên Chrome/Edge/Safari) để dùng thanh cuộn ngang ghim cố định bên dưới */
+  .att-grid-wrap::-webkit-scrollbar:horizontal {
+    height: 0;
+    display: none;
+  }
+
+  /* Thanh cuộn ngang ghim cố định ở cạnh dưới màn hình khi đang xem bảng điểm danh */
+  .att-hscroll-sticky {
+    position: sticky;
+    bottom: 0;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: rgba(247, 245, 239, 0.96);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-top: 1px solid var(--hk-border-strong);
+    box-shadow: 0 -4px 12px rgba(11, 66, 57, 0.08);
+  }
+
+  .att-hscroll-btn {
+    width: 26px;
+    height: 24px;
+    border-radius: 7px;
+    border: 1px solid var(--hk-border-strong);
+    background: var(--hk-surface);
+    color: var(--hk-brand-800);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  .att-hscroll-btn:hover:not(:disabled) {
+    background: var(--hk-brand-50);
+    border-color: var(--hk-brand-500);
+    color: var(--hk-brand-900);
+  }
+
+  .att-hscroll-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .att-hscroll-track {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    scrollbar-color: var(--hk-brand-500) rgba(18, 102, 90, 0.1);
+    scrollbar-width: auto;
+  }
+
+  .att-hscroll-track::-webkit-scrollbar {
+    height: 12px;
+  }
+
+  .att-hscroll-track::-webkit-scrollbar-track {
+    background: rgba(18, 102, 90, 0.1);
+    border-radius: 999px;
+  }
+
+  .att-hscroll-track::-webkit-scrollbar-thumb {
+    background: rgba(18, 102, 90, 0.58);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .att-hscroll-track::-webkit-scrollbar-thumb:hover {
+    background: var(--hk-brand-700);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .att-hscroll-spacer {
+    height: 1px;
+    flex-shrink: 0;
   }
 
   .att-grid {
@@ -2141,6 +2241,7 @@
 
   /* Ô điểm danh từng buổi */
   .att-cell-btn {
+    position: relative;
     width: 38px;
     height: 32px;
     border-radius: 7px;
@@ -2155,6 +2256,80 @@
     justify-content: center;
     transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
     user-select: none;
+  }
+
+  /* Dấu góc báo hiệu ô đã có ghi chú lý do riêng theo buổi (giống Google Sheets / Excel) */
+  .att-cell-btn.has-note::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 0 9px 9px 0;
+    border-color: transparent #d97706 transparent transparent;
+    border-top-right-radius: 6px;
+    pointer-events: none;
+  }
+
+  /* Tooltip nổi hiện tức thì khi rê chuột vào ô có ghi chú / buổi nghỉ */
+  .att-cell-tooltip {
+    position: fixed;
+    z-index: 2050;
+    max-width: 280px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: #0f2e28;
+    color: #ffffff;
+    font-size: 12.5px;
+    line-height: 1.4;
+    box-shadow: 0 10px 26px rgba(7, 40, 32, 0.28);
+    pointer-events: none;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .att-cell-tooltip__head {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #fcd34d;
+    margin-bottom: 2px;
+  }
+
+  .att-cell-tooltip__body {
+    color: #f8fafc;
+  }
+
+  .att-cell-tooltip__hint {
+    margin-top: 3px;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.72);
+  }
+
+  .cn-quick-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .cn-chip {
+    border: 1px solid var(--hk-border-strong);
+    background: var(--hk-surface-2);
+    color: var(--hk-text-soft);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+
+  .cn-chip:hover {
+    background: #fffbeb;
+    border-color: #f59e0b;
+    color: #92400e;
   }
 
   .att-cell-btn:hover {
@@ -2217,7 +2392,49 @@
   }
 
   .att-note-col {
-    min-width: 170px;
+    min-width: 210px;
+    max-width: 270px;
+    vertical-align: middle;
+  }
+
+  .att-note-chips {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-bottom: 4px;
+  }
+
+  .att-note-chips:empty {
+    display: none;
+    margin-bottom: 0;
+  }
+
+  .att-note-chip {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 4px;
+    text-align: left;
+    border: 1px solid #fcd34d;
+    background: #fffbeb;
+    color: #92400e;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 11px;
+    line-height: 1.3;
+    cursor: pointer;
+    white-space: normal;
+    word-break: break-word;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+
+  .att-note-chip:hover {
+    background: #fef3c7;
+    border-color: #f59e0b;
+  }
+
+  .att-note-chip strong {
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .grid-note-input {
@@ -2969,6 +3186,30 @@
     gap: 8px;
   }
 
+  .att-single-session-note-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+  }
+
+  .att-single-session-note-row i {
+    color: #d97706;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+
+  .att-single-session-note-row input {
+    border-color: #fcd34d;
+    background: #ffffff;
+    padding: 5px 9px;
+    font-size: 13px;
+  }
+
   /* Thanh nổi Lưu điểm danh trên điện thoại */
   .att-mobile-savebar {
     display: none;
@@ -3109,6 +3350,13 @@
       max-height: max(320px, calc(100dvh - var(--hk-topbar-h) - 120px));
       -webkit-overflow-scrolling: touch;
       overscroll-behavior-x: contain;
+    }
+    .att-grid-wrap::-webkit-scrollbar:horizontal {
+      height: 6px;
+      display: block;
+    }
+    .att-hscroll-sticky {
+      display: none !important;
     }
     .att-sticky-1 {
       width: 32px;
@@ -4064,6 +4312,9 @@
       overflow: visible !important;
       max-height: none !important;
     }
+    .att-hscroll-sticky {
+      display: none !important;
+    }
     .att-grid {
       width: 100% !important;
       font-size: 10px !important;
@@ -4085,6 +4336,9 @@
       height: 20px !important;
       border: none !important;
       font-size: 11px !important;
+    }
+    .att-cell-btn.has-note::after {
+      display: none !important;
     }
     .grid-date-input,
     .grid-date-btn,
