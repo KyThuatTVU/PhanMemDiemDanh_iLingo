@@ -1868,7 +1868,10 @@
 
   .att-grid-wrap {
     width: 100%;
-    overflow-x: auto;
+    max-height: max(360px, calc(100vh - var(--hk-topbar-h) - 190px));
+    max-height: max(360px, calc(100dvh - var(--hk-topbar-h) - 190px));
+    overflow: auto;
+    overscroll-behavior-x: contain;
     position: relative;
     background: var(--hk-surface);
   }
@@ -1879,6 +1882,35 @@
     border-collapse: separate;
     border-spacing: 0;
     font-size: 13px;
+  }
+
+  /* Ghim cố định phần đầu bảng (WEEK / SESSION / DATE / GV / SUBSTITUTE / cột học viên) khi cuộn dọc */
+  .att-grid thead {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+  }
+
+  .att-grid thead tr:not(.att-grid__row-session) .att-col--today {
+    background: #edf6f5 !important;
+  }
+
+  .att-grid thead tr:not(.att-grid__row-session) .att-col--unlocked {
+    background: #fef8eb !important;
+  }
+
+  .att-grid thead tr:not(.att-grid__row-session) .att-col--cancelled {
+    background: #f0f2f5 !important;
+  }
+
+  .att-grid thead tr:not(.att-grid__row-session) .att-col--invalid {
+    background: #fceeee !important;
+  }
+
+  .att-grid__row-cols th,
+  .att-grid thead .att-absent-col,
+  .att-grid thead .att-note-col {
+    border-bottom: 2px solid var(--hk-border-strong);
   }
 
   .att-grid th,
@@ -3073,6 +3105,8 @@
 
     /* Tối ưu lưới điểm danh khi cuộn ngang trên màn hình nhỏ */
     .att-grid-wrap {
+      max-height: max(320px, calc(100vh - var(--hk-topbar-h) - 120px));
+      max-height: max(320px, calc(100dvh - var(--hk-topbar-h) - 120px));
       -webkit-overflow-scrolling: touch;
       overscroll-behavior-x: contain;
     }
@@ -4028,11 +4062,13 @@
     }
     .att-grid-wrap {
       overflow: visible !important;
+      max-height: none !important;
     }
     .att-grid {
       width: 100% !important;
       font-size: 10px !important;
     }
+    .att-grid thead,
     .att-sticky-1,
     .att-sticky-2,
     .att-sticky-3,
